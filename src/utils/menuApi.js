@@ -1,5 +1,6 @@
 import { isCloudReady } from '../config/cloud'
-import { getSession, isAdmin } from './auth'
+import { getSession } from './auth'
+import { cacheRead, forget, forgetTeams, peekRead, readOnce } from './reads'
 
 const PRODUCT_STORAGE_KEY = 'cornMenuProducts'
 const ORDER_STORAGE_KEY = 'cornMenuOrders'
@@ -7,10 +8,6 @@ const ORDER_STORAGE_KEY = 'cornMenuOrders'
 function currentUserId() {
   const session = getSession()
   return session?.userId || session?.account || ''
-}
-
-function userKey(baseKey) {
-  return `${baseKey}:${currentUserId() || 'guest'}`
 }
 
 function ensureUserId() {
@@ -28,6 +25,7 @@ async function callCloud(action, payload = {}) {
     throw new Error('cloud-not-configured')
   }
 
+  const session = getSession()
   let result
   try {
     const response = await wx.cloud.callFunction({
@@ -44,6 +42,7 @@ async function callCloud(action, payload = {}) {
     throw wrapped
   }
 
+  if (getSession() !== session) throw Object.assign(new Error('登录状态已变化'), { code: 'invalid-session' })
   if (!result || result.ok === false) {
     const error = new Error(result?.message || 'cloud-call-failed')
     error.code = result?.code || result?.message || 'cloud-call-failed'
@@ -53,6 +52,14 @@ async function callCloud(action, payload = {}) {
   return result.data
 }
 
+export async function saveWechatProfile(nickname, avatar) {
+  const user = getSession()
+  const saved = await callCloud('saveWechatProfile', {nickname, ...(avatar === undefined ? {} : {avatar})})
+  if (!user || user !== getSession()) throw new Error('登录状态已变化')
+  Object.assign(user, { account:saved.nickname, avatar:saved.avatar, hasProfile:true })
+  try { uni.setStorageSync('cornDisplayName:' + user.userId, user.account) } catch {}
+}
+
 export function getErrorMessage(error, fallback = '操作失败') {
   const message = error?.message || ''
   if (error?.code === 'vision-request-failed' && message) {
@@ -60,6 +67,9 @@ export function getErrorMessage(error, fallback = '操作失败') {
   }
   const map = {
     'invalid-image': '图片无效，请重新选择',
+    'cover-decode-failed': '图片无法解码，换用 JPG 或 PNG 可重试',
+    'cover-no-subject': '未能提取商品主体',
+    'cover-upload-failed': '抠图结果上传失败',
     'vision-not-configured': '识图服务未配置 API Key',
     'vision-empty-result': '没有识别到商品信息',
     'vision-invalid-result': '识图结果格式异常',
@@ -80,43 +90,6 @@ export function getErrorMessage(error, fallback = '操作失败') {
   return map[error?.code] || map[message] || message || fallback
 }
 
-export async function getCloudProfile() {
-  try {
-    return await callCloud('getProfile')
-  } catch (error) {
-    return {
-      openid: '',
-      isAdmin: false
-    }
-  }
-}
-
-export async function clearCloudData() {
-  return callCloud('clearAllData', { adminCode: 'admin' })
-}
-
-export async function clearCloudProducts(userId = '') {
-  return callCloud('clearProducts', {
-    adminCode: 'admin',
-    userId: userId || currentUserId()
-  })
-}
-
-export async function registerOrderNotifier(templateId) {
-  const id = String(templateId || '').trim()
-  if (!id || id === 'YOUR_ORDER_NOTIFY_TEMPLATE_ID') {
-    const error = new Error('请先配置订单通知模板 ID')
-    error.code = 'notify-template-not-configured'
-    throw error
-  }
-
-  return callCloud('registerOrderNotifier', {
-    templateId: id,
-    userId: ensureUserId(),
-    adminCode: isAdmin() ? 'admin' : ''
-  })
-}
-
 async function uploadCloudFile(tempFilePath, folder) {
   if (!isCloudReady()) {
     return tempFilePath
@@ -135,301 +108,272 @@ export async function uploadProductImage(tempFilePath) {
   return uploadCloudFile(tempFilePath, 'product-images')
 }
 
-export async function recognizeProductImage(fileID) {
-  if (!isCloudReady()) {
-    const error = new Error('cloud-not-configured')
-    error.code = 'cloud-not-configured'
-    throw error
-  }
-
-  return callCloud('recognizeProductImage', {
-    fileID,
-    userId: ensureUserId()
-  })
+export function getOverview(fresh = false) {
+  if (fresh) forget('overview')
+  return readOnce('overview', () => callCloud('shoppingList', { operation: 'overview' }))
 }
 
-export async function createSmartCover(fileID) {
-  if (!isCloudReady()) {
-    const error = new Error('cloud-not-configured')
-    error.code = 'cloud-not-configured'
-    throw error
+let privateWrites = 0
+let privateEpoch = 0
+export async function personalList(operation = 'get', payload = {}, fresh = false) {
+  const load = () => callCloud('personalList', { ...payload, operation, withStickers: true, includeHistory: true })
+  if (fresh) forget('personal')
+  if (operation === 'get') return readOnce('personal', load)
+  // A successful write returns the same snapshot as a full private read.
+  if (operation === 'photo') return load()
+  const token = ++privateEpoch
+  const single = privateWrites++ === 0
+  forget('personal')
+  let data
+  try { data = await load(); return data } finally {
+    privateWrites--
+    forget('personal')
+    if (single && token === privateEpoch && data?.personal && data.items && !data.galleryUnavailable) cacheRead('personal',data)
   }
-
-  return callCloud('createSmartCover', {
-    fileID
-  })
 }
 
-export async function recognizeMenuImages(fileIDs) {
-  if (!isCloudReady()) {
-    const error = new Error('cloud-not-configured')
-    error.code = 'cloud-not-configured'
-    throw error
-  }
-
-  return callCloud('recognizeMenuImages', {
-    fileIDs,
-    userId: ensureUserId()
-  })
-}
-
-export async function listProducts() {
-  const userId = ensureUserId()
+export async function getShoppingList(operation = 'get', payload = {}, fresh = false) {
   try {
-    const products = await callCloud('listProducts', { userId })
-    uni.setStorageSync(userKey(PRODUCT_STORAGE_KEY), products)
-    return products
+    const load = () => callCloud('shoppingList', { ...payload, operation })
+    if (operation === 'get') {
+      const full = Boolean(payload.withStickers || payload.includeHistory)
+      const key = full ? 'gallery' : 'team'
+      const prefix = payload.listKey ? 'room:' + payload.listKey + ':' : ''
+      if (fresh) forget(prefix+'team', prefix+'gallery')
+      return await readOnce(prefix + key, () => callCloud('shoppingList', {
+        operation, listKey: payload.listKey, withStickers: full, includeHistory: full
+      }))
+    }
+    if (operation === 'photo' || operation === 'stickerFolder') return await load()
+    try {
+      return await load()
+    } finally {
+      forgetTeams()
+    }
   } catch (error) {
-    console.error('listProducts cloud failed:', error)
-    return uni.getStorageSync(userKey(PRODUCT_STORAGE_KEY)) || []
+    if (error.code === 'unknown-action' || /Unknown action: shoppingList/i.test(error.message)) {
+      throw Object.assign(new Error('共享功能正在更新'), { code: 'shopping-not-ready' })
+    }
+    throw error
   }
 }
 
-export async function addProduct(product) {
-  const userId = ensureUserId()
-  try {
-    const saved = await callCloud('addProduct', {
-      product: {
-        ...product,
-        userId
+export function localShoppingList(operation = 'get', payload = {}) {
+  const key = `cornShoppingList:${ensureUserId()}`
+  const items = uni.getStorageSync(key) || []
+  const preferenceKey = `${key}:preferences`
+  const preferences = uni.getStorageSync(preferenceKey) || []
+  if (operation === 'get') return localSnapshot(items, preferences)
+  if (operation === 'savePreference' || operation === 'removePreference') {
+    const { preferenceId, item } = payload
+    const index = preferences.findIndex(entry => entry.id === preferenceId)
+    if (index >= 0) preferences.splice(index, 1)
+    if (operation === 'savePreference') {
+      if (preferences.length >= 50) throw new Error('请先整理已有的 50 条偏好')
+      preferences.unshift({ ...item, id: preferenceId })
+    }
+    uni.setStorageSync(preferenceKey, preferences)
+    return localSnapshot(items, preferences)
+  }
+  const { itemId, item, status, broughtBack } = payload
+  const index = items.findIndex(entry => entry.id === itemId)
+  const previousSticker = items[index]?.sticker
+  if (operation === 'add' || operation === 'surprise') {
+    if (index < 0) {
+      const completed = operation === 'surprise'
+      const kind = !completed && ['need', 'bring'].includes(item.kind) ? item.kind : 'buy'
+      items.unshift({ ...item, kind, addedBy: '我', id: itemId, store: kind === 'buy' ? item.store || '' : '', status: completed ? 'done' : 'pending',
+        ...(completed ? { surprise: true, broughtBack: true, buyerName: '我', updatedAt: Date.now() } : {}) })
+    }
+  } else {
+    if (index < 0) throw new Error('这件商品已被移除')
+    if (operation === 'deletePurchasePhoto') {
+      if (items[index].status !== 'done' || items[index].updatedAt !== payload.updatedAt ||
+          !previousSticker || previousSticker !== payload.path) throw new Error('照片已变化，请刷新后重试')
+      delete items[index].sticker
+    }
+    if (operation === 'sticker') {
+      if (items[index].status !== 'done' || items[index].updatedAt !== payload.updatedAt || previousSticker) {
+        throw new Error('购买记录已变化，请刷新后重试')
       }
-    })
-    const local = uni.getStorageSync(userKey(PRODUCT_STORAGE_KEY)) || []
-    uni.setStorageSync(userKey(PRODUCT_STORAGE_KEY), [saved, ...local.filter(item => item.id !== saved.id)])
-    return saved
-  } catch (error) {
-    if (isCloudReady()) {
-      console.error('addProduct cloud failed:', error)
-      throw error
+      items[index].sticker = payload.path
     }
+    if (operation === 'move') {
+      if (items[index].status !== 'pending' || !['buy', 'need', 'bring'].includes(payload.kind)) throw new Error('这条待办已经变化')
+      Object.assign(items[index], { kind: payload.kind, store: '' })
+    }
+    if (operation === 'edit') Object.assign(items[index], item, { kind: items[index].kind || 'buy' })
+    if (operation === 'remove') items.splice(index, 1)
+    if (operation === 'claim' || operation === 'release') {
+      if (items[index].status !== 'pending') throw new Error('商品已不在待买清单中')
+      items[index].claim = operation === 'claim' ? 'mine' : ''
+    }
+    if (operation === 'status') {
+      if (items[index].status !== status) {
+        if (payload.undoAt && (items[index].updatedAt !== payload.undoAt || items[index].sticker)) throw new Error('完成记录已更新')
+        Object.assign(items[index], { status, broughtBack, updatedAt: Date.now(), claim: '', buyerName: status === 'done' ? '我' : '' })
+        delete items[index].sticker
+        delete items[index].surprise
+      }
+    }
+  }
+  uni.setStorageSync(key, items)
+  if (previousSticker && (operation === 'deletePurchasePhoto' || operation === 'remove' || (operation === 'status' && status !== 'done'))) removeLocalSticker(previousSticker)
+  return localSnapshot(items, preferences)
+}
 
-    const localProduct = {
-      ...product,
-      id: product.id || `goods-${Date.now()}`,
-      userId,
-      createdAt: Date.now()
-    }
-    const local = uni.getStorageSync(userKey(PRODUCT_STORAGE_KEY)) || []
-    uni.setStorageSync(userKey(PRODUCT_STORAGE_KEY), [localProduct, ...local])
-    return localProduct
+function localSnapshot(items, preferences) {
+  const gallery = items.filter(item => item.status === 'done' && item.sticker)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .map(({ id, name, brand, sticker, updatedAt }) => ({ id, name, brand, imageUrl: sticker, updatedAt }))
+  return { local: true, items, preferences, gallery }
+}
+
+function removeLocalSticker(path) {
+  if (path.startsWith(wx.env.USER_DATA_PATH + '/corn-sticker-')) {
+    wx.getFileSystemManager().unlink({ filePath: path, fail: () => {} })
   }
 }
+
+export async function uploadShoppingPhoto(tempFilePath, memberFolder, sticker = false) {
+  if (!/^[a-f0-9]{32}$/.test(memberFolder)) throw new Error('照片上传目录无效')
+  const ext = /\.(png|jpe?g|webp)$/i.exec(tempFilePath)?.[1].toLowerCase() || 'jpg'
+  const filename = `${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`
+  const result = await wx.cloud.uploadFile({
+    cloudPath: `${sticker ? 'sticker-inputs' : 'shopping-photos'}/${memberFolder}/${filename}`,
+    filePath: tempFilePath
+  })
+  return result.fileID
+}
+
+const processing = new Set()
+const stickerListeners = new Set()
+export function observeStickers(listener, enabled) {
+  if (enabled) stickerListeners.add(listener)
+  else stickerListeners.delete(listener)
+}
+
+export async function deletePurchasePhoto(item) {
+  const { id: itemId, updatedAt, listKey, photoKey } = item
+  if (item.local) {
+    localShoppingList('deletePurchasePhoto', { itemId, updatedAt, path: item.imageUrl })
+  } else {
+    const result = await (item.personal ? personalList : getShoppingList)('deletePurchasePhoto', { itemId, updatedAt, listKey, photoKey })
+    if (result !== true) throw new Error('照片未删除')
+  }
+}
+
+export async function captureSticker(item, path) {
+  if (!path) return
+  const { id: itemId, updatedAt, local, listKey, personal } = item
+  const user = ensureUserId()
+  const task = [user, listKey || 'local', itemId].join('/')
+  const toast = title => uni.showToast({ title, icon: 'none' })
+  if (processing.has(task)) return toast('这张照片正在保存')
+  processing.add(task)
+  toast('正在保存照片，可以继续购物')
+  let stage = '照片上传失败，请重试'
+  try {
+    if (local) {
+      stage = '本机保存失败，请检查存储空间后重试'
+      const ext = /\.(png|jpe?g|webp)$/i.exec(path)?.[1].toLowerCase() || 'jpg'
+      const destPath = wx.env.USER_DATA_PATH + '/corn-sticker-' + Date.now() + '-' + Math.random().toString(36).slice(2) + '.' + ext
+      await new Promise((success, fail) => wx.getFileSystemManager().copyFile({ srcPath: path, destPath, success, fail }))
+      try {
+        if (currentUserId() !== user) throw new Error('登录状态已变化')
+        localShoppingList('sticker', { itemId, updatedAt, path: destPath })
+      } catch (err) {
+        removeLocalSticker(destPath)
+        throw err
+      }
+    } else {
+      const folder = /^wx-[a-f0-9]{32}$/.test(user) ? user.slice(3) : await getShoppingList('stickerFolder')
+      if (currentUserId() !== user) return
+      const fileID = await uploadShoppingPhoto(path, folder, true)
+      if (currentUserId() !== user) return
+      if (!fileID) return toast(stage)
+      stage = '照片未保存，请在记录中重试'
+      await (personal ? personalList : getShoppingList)('purchasePhoto', { itemId, updatedAt, listKey, fileID })
+      if (currentUserId() !== user) return
+    }
+    toast('照片已收进记录 ♡')
+    stickerListeners.forEach(listener => listener())
+  } catch (err) {
+    if (currentUserId() === user) toast({
+      'shopping-stale-purchase':'记录已变化，请刷新后重试',
+      'shopping-has-sticker':'这条记录已有照片，请刷新',
+      'invalid-image':'请选择 8 MB 以内的照片',
+      'cover-decode-failed':'请选择 JPG、PNG 或 WebP 照片'
+    }[err.code] || stage)
+  } finally {
+    processing.delete(task)
+  }
+}
+
+export const recognizeProductImage = fileID => callCloud('recognizeProductImage', { fileID })
+
+export const createSmartCover = fileID => callCloud('createSmartCover', { fileID, source: 'photo' })
+export const recognizeMenuImages = fileIDs => callCloud('recognizeMenuImages', { fileIDs })
+
+function storageKey(kind) {
+  return (kind === 'products' ? PRODUCT_STORAGE_KEY : ORDER_STORAGE_KEY) + ':' + ensureUserId()
+}
+
+async function listRows(kind) {
+  const key = storageKey(kind)
+  try {
+    return await readOnce(kind, () => callCloud(kind === 'products' ? 'listProducts' : 'listOrders'),
+      rows => uni.setStorageSync(key, rows))
+  } catch (error) {
+    if (error.code === 'invalid-session' || key !== storageKey(kind) || (kind === 'orders' && isCloudReady())) throw error
+    return uni.getStorageSync(key) || []
+  }
+}
+
+export const cachedProducts = () => peekRead('products') || uni.getStorageSync(storageKey('products')) || []
+export const listProducts = () => listRows('products')
+export const listOrders = () => listRows('orders')
+
+// Update the offline copy after the server accepts a write. A read started
+// before this change must not replace the newer copy when it completes.
+async function mutate(kind, action, payload, change) {
+  const key = storageKey(kind)
+  let result
+  try {
+    if (isCloudReady()) result = await callCloud(action, payload)
+  } finally {
+    forget(kind)
+  }
+  const rows = uni.getStorageSync(key) || []
+  const next = change(rows, result)
+  try { uni.setStorageSync(key, next) } catch (error) {
+    if (!isCloudReady()) throw error
+    console.warn('本机缓存写入失败')
+  }
+  return result ?? (payload.orderId && next.find(item => item.id === payload.orderId))
+}
+
+async function insertProducts(items, batch) {
+  let saved
+  const payload = batch ? { products: items } : { product: items[0] }
+  await mutate('products', batch ? 'addProducts' : 'addProduct', payload, (rows, result) => {
+    saved = result ? (batch ? result : [result]) : items.map((item, i) => ({
+      ...item, id: item.id || 'goods-' + (Date.now()+i), userId: ensureUserId(), createdAt: Date.now()
+    }))
+    const ids = new Set(saved.map(row => row.id))
+    return [...saved.slice().reverse(), ...rows.filter(row => !ids.has(row.id))]
+  })
+  return saved
+}
+
+export const addProduct = async item => (await insertProducts([item], false))[0]
+export const addProducts = items => insertProducts(items, true)
 
 export async function updateProduct(product) {
-  const userId = ensureUserId()
-  try {
-    const saved = await callCloud('updateProduct', {
-      product: {
-        ...product,
-        userId
-      }
-    })
-    const local = uni.getStorageSync(userKey(PRODUCT_STORAGE_KEY)) || []
-    uni.setStorageSync(
-      userKey(PRODUCT_STORAGE_KEY),
-      local.map(item => item.id === saved.id ? saved : item)
-    )
-    return saved
-  } catch (error) {
-    if (isCloudReady()) {
-      console.error('updateProduct cloud failed:', error)
-      throw error
-    }
-
-    const local = uni.getStorageSync(userKey(PRODUCT_STORAGE_KEY)) || []
-    const saved = {
-      ...product,
-      userId,
-      updatedAt: Date.now()
-    }
-    uni.setStorageSync(
-      userKey(PRODUCT_STORAGE_KEY),
-      local.map(item => item.id === saved.id ? saved : item)
-    )
-    return saved
-  }
+  const fallback = { ...product, userId: ensureUserId(), updatedAt: Date.now() }
+  return await mutate('products', 'updateProduct', { product }, (rows, saved) =>
+    rows.map(item => item.id === product.id ? saved || fallback : item)) || fallback
 }
 
-export async function deleteProduct(productId) {
-  const id = String(productId || '').trim()
-  const userId = ensureUserId()
-  try {
-    await callCloud('deleteProduct', {
-      productId: id,
-      userId
-    })
-  } catch (error) {
-    if (isCloudReady()) {
-      console.error('deleteProduct cloud failed:', error)
-      throw error
-    }
-  }
-
-  const local = uni.getStorageSync(userKey(PRODUCT_STORAGE_KEY)) || []
-  uni.setStorageSync(userKey(PRODUCT_STORAGE_KEY), local.filter(item => item.id !== productId))
-}
-
-export async function listOrders(options = {}) {
-  const userId = ensureUserId()
-  try {
-    const orders = await callCloud('listOrders', {
-      userId
-    })
-    const enrichedOrders = await enrichOrdersWithProductDesc(orders)
-    uni.setStorageSync(userKey(ORDER_STORAGE_KEY), enrichedOrders)
-    return enrichedOrders
-  } catch (error) {
-    if (isCloudReady()) {
-      uni.setStorageSync(userKey(ORDER_STORAGE_KEY), [])
-      throw error
-    }
-    return enrichOrdersWithProductDesc(uni.getStorageSync(userKey(ORDER_STORAGE_KEY)) || [])
-  }
-}
-
-async function enrichOrdersWithProductDesc(orders = []) {
-  const orderList = Array.isArray(orders) ? orders : []
-  if (!orderList.length) return []
-
-  let productList = []
-  try {
-    productList = await listProducts()
-  } catch (error) {
-    productList = uni.getStorageSync(userKey(PRODUCT_STORAGE_KEY)) || []
-  }
-
-  const productMap = new Map((Array.isArray(productList) ? productList : [])
-    .filter(item => item && item.id)
-    .map(item => [String(item.id), item]))
-
-  return orderList.map(order => ({
-    ...order,
-    items: (Array.isArray(order.items) ? order.items : []).map(item => {
-      const product = productMap.get(String(item && item.id || ''))
-      if (!product) return item
-      const desc = String(item.desc || item.note || item.remark || product.desc || '').trim()
-      return {
-        ...item,
-        desc,
-        note: String(item.note || desc || '').trim(),
-        remark: String(item.remark || desc || '').trim()
-      }
-    })
-  }))
-}
-
-export async function addOrder(order) {
-  const userId = ensureUserId()
-  try {
-    const saved = await callCloud('addOrder', {
-      order: {
-        ...order,
-        userId
-      }
-    })
-    const local = uni.getStorageSync(userKey(ORDER_STORAGE_KEY)) || []
-    uni.setStorageSync(userKey(ORDER_STORAGE_KEY), [saved, ...local.filter(item => item.id !== saved.id)])
-    return saved
-  } catch (error) {
-    if (isCloudReady()) {
-      console.error('addOrder cloud failed:', error)
-      throw error
-    }
-
-    const localOrder = {
-      ...order,
-      id: order.id || `order-${Date.now()}`,
-      userId,
-      createdAt: Date.now()
-    }
-    const local = uni.getStorageSync(userKey(ORDER_STORAGE_KEY)) || []
-    uni.setStorageSync(userKey(ORDER_STORAGE_KEY), [localOrder, ...local])
-    return localOrder
-  }
-}
-
-export async function updateOrderStatus(orderId, status) {
-  try {
-    await callCloud('updateOrderStatus', {
-      orderId,
-      status,
-      adminCode: isAdmin() ? 'admin' : ''
-    })
-  } catch (error) {
-    if (isCloudReady()) {
-      console.error('updateOrderStatus cloud failed:', error)
-      throw error
-    }
-
-    const local = uni.getStorageSync(userKey(ORDER_STORAGE_KEY)) || []
-    uni.setStorageSync(
-      userKey(ORDER_STORAGE_KEY),
-      local.map(order => order.id === orderId ? { ...order, status } : order)
-    )
-  }
-}
-
-export async function remindOrder(orderId) {
-  const userId = ensureUserId()
-  try {
-    const saved = await callCloud('remindOrder', { orderId, userId })
-    const local = uni.getStorageSync(userKey(ORDER_STORAGE_KEY)) || []
-    uni.setStorageSync(
-      userKey(ORDER_STORAGE_KEY),
-      local.map(order => order.id === orderId ? { ...order, ...saved } : order)
-    )
-    return saved
-  } catch (error) {
-    if (isCloudReady()) {
-      console.error('remindOrder cloud failed:', error)
-      throw error
-    }
-
-    const local = uni.getStorageSync(userKey(ORDER_STORAGE_KEY)) || []
-    const now = Date.now()
-    const saved = local.map(order => (
-      order.id === orderId
-        ? { ...order, remindCount: Number(order.remindCount || 0) + 1, remindedAt: now }
-        : order
-    ))
-    uni.setStorageSync(userKey(ORDER_STORAGE_KEY), saved)
-    return saved.find(order => order.id === orderId)
-  }
-}
-
-export async function cancelOrder(orderId) {
-  const userId = ensureUserId()
-  try {
-    await callCloud('cancelOrder', { orderId, userId })
-  } catch (error) {
-    if (isCloudReady()) {
-      console.error('cancelOrder cloud failed:', error)
-      throw error
-    }
-  }
-
-  const local = uni.getStorageSync(userKey(ORDER_STORAGE_KEY)) || []
-  uni.setStorageSync(
-    userKey(ORDER_STORAGE_KEY),
-    local.map(order => order.id === orderId ? { ...order, status: 'cancelled' } : order)
-  )
-}
-
-export async function deleteOrder(orderId) {
-  const userId = ensureUserId()
-  try {
-    await callCloud('deleteOrder', {
-      orderId,
-      userId,
-      adminCode: isAdmin() ? 'admin' : ''
-    })
-  } catch (error) {
-    if (isCloudReady()) {
-      console.error('deleteOrder cloud failed:', error)
-      throw error
-    }
-  }
-
-  const local = uni.getStorageSync(userKey(ORDER_STORAGE_KEY)) || []
-  uni.setStorageSync(userKey(ORDER_STORAGE_KEY), local.filter(order => order.id !== orderId))
-}
+export const deleteProduct = productId => mutate('products', 'deleteProduct', { productId },
+  rows => rows.filter(item => item.id !== productId))

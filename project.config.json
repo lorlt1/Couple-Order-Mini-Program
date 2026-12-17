@@ -1,6 +1,7 @@
 {
   "setting": {
     "es6": true,
+    "compileHotReLoad": false,
     "postcss": true,
     "minified": true,
     "uglifyFileName": false,
@@ -33,5 +34,6 @@
   },
   "appid": "wx3f364501cc92a797",
   "editorSetting": {},
-  "libVersion": "3.16.1"
+  "libVersion": "3.16.1",
+  "cloudfunctionTemplateRoot": "cloudfunctionTemplate/"
 }

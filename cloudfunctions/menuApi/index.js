@@ -1,6 +1,6 @@
 const cloud = require('wx-server-sdk')
 const https = require('https')
-const { Jimp, JimpMime } = require('jimp')
+const { shoppingList } = require('./shoppingList')
 
 cloud.init({
   env: cloud.DYNAMIC_CURRENT_ENV
@@ -9,7 +9,7 @@ cloud.init({
 const db = cloud.database()
 const products = db.collection('products')
 const orders = db.collection('orders')
-const users = db.collection('users')
+const { createHash } = require('node:crypto')
 const admins = db.collection('admins')
 const legacyAdmin = db.collection('admin')
 const notificationSubscribers = db.collection('notificationSubscribers')
@@ -20,15 +20,34 @@ exports.main = async (event) => {
   const action = event.action
 
   try {
+    const openid = cloud.getWXContext().OPENID
+    if (!openid) throw appError('请在微信小程序中登录', 'invalid-openid')
+    const userId = 'wx-' + createHash('sha256').update(openid).digest('hex').slice(0, 32)
+
+    if (action === 'wechatLogin') {
+      // Start the two home reads during verification. Older clients skip them.
+      const [admin, legacyId, initial, profile] = await Promise.all([
+        event.preload === 'planner' ? false : isAdmin(openid), verifiedLegacyId(openid, event.legacyId),
+        event.preload ? homeData(openid, event.preload === 'planner') : undefined,
+        event.preload === 'planner' ? readWechatProfile(userId).catch(() => undefined) : undefined
+      ])
+      if (initial && profile !== undefined) initial.profile = profile
+      return ok({ userId, account: '微信用户', role: admin ? 'admin' : 'user', legacyId, initial })
+    }
+    if (action === 'saveWechatProfile') {
+      return ok(await saveWechatProfile(userId, event))
+    }
     if (action === 'deleteOrdersByItemName') {
-      return ok(await deleteOrdersByItemName(event.itemName, event.adminCode, event.userId || event.account))
+      return ok(await deleteOrdersByItemName(event.itemName, openid, event.userId))
     }
 
-    const wxContext = cloud.getWXContext()
-    const openid = wxContext.OPENID
+    if (action === 'shoppingList' || action === 'personalList') {
+      const shoppingDb = cloud.database({ throwOnNotFound: false })
+      return ok(await shoppingList(shoppingDb, cloud, openid, event, action === 'personalList'))
+    }
 
     if (action === 'listProducts') {
-      return ok(await listProducts(event.userId || event.account))
+      return ok(await listProducts(openid))
     }
 
     if (action === 'getProfile') {
@@ -44,72 +63,98 @@ exports.main = async (event) => {
     }
 
     if (action === 'createSmartCover') {
-      return ok(await createSmartCoverFromFileID(event.fileID))
+      return ok(await createSmartCoverFromFileID(event.fileID, event.source === 'photo'))
     }
 
     if (action === 'testImageEditModel') {
       return ok(await testImageEditModel())
     }
 
-    if (action === 'registerUser') {
-      return ok(await registerUser(event.account, event.passwordHash))
-    }
-
+    // Older published clients can still sign in during rollout. They cannot
+    // create users or choose an identity for product and order operations.
     if (action === 'loginUser') {
-      return ok(await loginUser(event.account, event.passwordHash))
+      const account = String(event.account || '').trim()
+      if (!account || !event.passwordHash) return fail('请更新小程序，使用微信登录', 'wechat-login-required')
+      const old = (await db.collection('users').where({ account }).limit(1).get()).data[0]
+      if (!old || old.passwordHash !== event.passwordHash) return fail('账号或密码错误', 'wrong-password')
+      return ok({ userId: old.userId, account: old.account, role: 'user' })
+    }
+    if (action === 'registerUser') {
+      return fail('请更新小程序，使用微信登录', 'wechat-login-required')
     }
 
     if (action === 'clearAllData') {
-      await clearAllData(event.adminCode)
+      await clearAllData(openid)
       return ok(true)
     }
 
     if (action === 'clearProducts') {
-      await clearProducts(event.adminCode, event.userId || event.account)
+      await clearProducts(openid, event.userId)
       return ok(true)
     }
 
     if (action === 'registerOrderNotifier') {
-      return ok(await registerOrderNotifier(openid, event.userId || event.account, event.templateId, event.adminCode))
+      return ok(await registerOrderNotifier(openid, userId, event.templateId))
+    }
+
+    if (action === 'addProducts') {
+      const rows = event.products
+      if (!Array.isArray(rows) || !rows.length || rows.length > 150) {
+        throw appError('每次可添加 1 至 150 个商品', 'invalid-products')
+      }
+      const now = Date.now()
+      const data = rows.map((row, i) => newProduct({ ...row, userId }, openid, now - rows.length + i + 1))
+      const saved = []
+      for (let i = 0; i < data.length; i += 50) {
+        const batch = data.slice(i, i + 50)
+        try {
+          await products.add({ data: batch })
+          saved.push(...batch)
+        } catch (error) {
+          if (!saved.length) throw error
+          break
+        }
+      }
+      return ok(saved)
     }
 
     if (action === 'addProduct') {
-      return ok(await addProduct(event.product, openid))
+      return ok(await addProduct({ ...event.product, userId }, openid))
     }
 
     if (action === 'updateProduct') {
-      return ok(await updateProduct(event.product, openid))
+      return ok(await updateProduct({ ...event.product, userId }, openid))
     }
 
     if (action === 'deleteProduct') {
-      await deleteProduct(event.productId, event.userId || event.account)
+      await deleteProduct(event.productId, openid)
       return ok(true)
     }
 
     if (action === 'listOrders') {
-      return ok(await listOrders(event.userId || event.account))
+      return ok(await listOrders(openid))
     }
 
     if (action === 'addOrder') {
-      return ok(await addOrder(event.order, openid))
+      return ok(await addOrder({ ...event.order, userId }, openid))
     }
 
     if (action === 'updateOrderStatus') {
-      await updateOrderStatus(event.orderId, event.status, openid, event.adminCode)
+      await updateOrderStatus(event.orderId, event.status, openid)
       return ok(true)
     }
 
     if (action === 'remindOrder') {
-      return ok(await remindOrder(event.orderId, event.userId || event.account, openid))
+      return ok(await remindOrder(event.orderId, openid))
     }
 
     if (action === 'cancelOrder') {
-      await cancelOrder(event.orderId, event.userId || event.account, openid)
+      await cancelOrder(event.orderId, openid)
       return ok(true)
     }
 
     if (action === 'deleteOrder') {
-      await deleteOrder(event.orderId, event.userId || event.account, openid, event.adminCode)
+      await deleteOrder(event.orderId, openid)
       return ok(true)
     }
 
@@ -119,6 +164,63 @@ exports.main = async (event) => {
   }
 }
 
+async function homeData(openid, planner) {
+  // An unavailable collection must not lock the user out. Omitted keys
+  // are retried through the regular page API after login.
+  const initial = {}
+  const db = cloud.database({ throwOnNotFound: false })
+  const reads = Promise.all(planner ? [
+    shoppingList(db, cloud, openid, { operation: 'get', withStickers: true, includeHistory: true }, true)
+      .then(personal => { initial.personal = personal }).catch(() => {}),
+    shoppingList(db, cloud, openid, { operation: 'overview' })
+      .then(teams => { initial.overview = teams }).catch(() => {})
+  ] : [
+    listOrders(openid).then(rows => { initial.orders = rows }).catch(() => {}),
+    shoppingList(db, cloud, openid, { operation: 'get' })
+      .then(team => { initial.team = team }).catch(() => {})
+  ])
+  // Leave slow reads to the page instead of timing out the login itself.
+  let timer
+  await Promise.race([reads, new Promise(resolve => { timer = setTimeout(resolve, 900) })])
+  clearTimeout(timer)
+  return { ...initial }
+}
+
+function profileDocument(userId) {
+  return cloud.database({throwOnNotFound:false}).collection('shoppingHouseholds').doc('profile_' + userId.slice(3))
+}
+
+async function readWechatProfile(userId) {
+  const {data} = await profileDocument(userId).get()
+  return data ? {nickname:data.nickname, avatar:data.avatar || ''} : null
+}
+
+// A small private thumbnail. Never distribute a public file URL or attach it to a team.
+async function saveWechatProfile(userId, event) {
+  const nickname = String(event.nickname || '').trim()
+  if (!nickname || Array.from(nickname).length > 32 || /[\x00-\x1f]/.test(nickname)) {
+    throw appError('请检查昵称', 'profile-invalid')
+  }
+  let avatar = ''
+  if (event.avatar) {
+    const input = event.avatar
+    if (typeof input !== 'string' || input.length > 320000 || !/^(?:\/9j\/|iVBORw0KGgo)/.test(input)) {
+      throw appError('请选择较小的 JPG 或 PNG 头像', 'avatar-invalid')
+    }
+    try {
+      const image = await require('jimp').Jimp.read(Buffer.from(input, 'base64'))
+      image.resize({w:160,h:160})
+      avatar = 'data:image/jpeg;base64,' + (await image.getBuffer('image/jpeg', {quality:82})).toString('base64')
+    } catch {
+      throw appError('无法读取头像，请重新选择', 'avatar-invalid')
+    }
+  }
+  const doc = profileDocument(userId)
+  if (event.avatar === undefined) avatar = (await readWechatProfile(userId))?.avatar || ''
+  await doc.set({ data:{nickname,avatar} })
+  return {nickname,avatar}
+}
+
 async function getProfile(openid) {
   return {
     openid,
@@ -126,74 +228,22 @@ async function getProfile(openid) {
   }
 }
 
-function normalizeAccount(account) {
-  return String(account || '').trim()
+// Old accounts were independent of WeChat. Only reuse a local list when the
+// same WeChat identity actually created a product or order under that ID.
+async function verifiedLegacyId(openid, legacyId) {
+  if (typeof legacyId !== 'string' || !/^user-[0-9]+-[a-z0-9]+$/.test(legacyId)) return ''
+  return await existsIn([products, orders], { createdBy: openid, userId: legacyId }) ? legacyId : ''
 }
 
-function publicUser(user) {
-  return {
-    userId: user.userId,
-    account: user.account,
-    role: user.role || 'user',
-    createdAt: user.createdAt || Date.now()
-  }
-}
-
-async function registerUser(account, passwordHash) {
-  await ensureUsersCollection()
-  const accountText = normalizeAccount(account)
-  const passwordText = String(passwordHash || '').trim()
-
-  if (accountText.length < 3) {
-    throw appError('账号至少 3 个字符', 'invalid-account')
-  }
-
-  if (!passwordText) {
-    throw appError('密码无效', 'invalid-password')
-  }
-
-  const existed = await users.where({ account: accountText }).limit(1).get()
-  if (existed.data.length) {
-    throw appError('该账号已被注册', 'account-exists')
-  }
-
-  const now = Date.now()
-  const user = {
-    userId: `user-${now}-${Math.random().toString(36).slice(2)}`,
-    account: accountText,
-    passwordHash: passwordText,
-    role: 'user',
-    createdAt: now,
-    updatedAt: now
-  }
-
-  await users.add({ data: user })
-  return publicUser(user)
-}
-
-async function loginUser(account, passwordHash) {
-  await ensureUsersCollection()
-  const accountText = normalizeAccount(account)
-  const passwordText = String(passwordHash || '').trim()
-
-  const result = await users.where({ account: accountText }).limit(1).get()
-  const user = result.data[0]
-  if (!user) {
-    throw appError('账号不存在', 'account-not-found')
-  }
-
-  if (user.passwordHash !== passwordText) {
-    throw appError('密码错误', 'wrong-password')
-  }
-
-  return publicUser(user)
-}
-
-async function ensureUsersCollection() {
-  try {
-    await db.createCollection('users')
-  } catch (error) {
-  }
+async function existsIn(collections, query) {
+  const hits = await Promise.all(collections.map(async collection => {
+    try {
+      return (await collection.where(query).limit(1).get()).data.length > 0
+    } catch {
+      return false
+    }
+  }))
+  return hits.some(Boolean)
 }
 
 async function isAdmin(openid) {
@@ -208,22 +258,7 @@ async function isAdmin(openid) {
     return true
   }
 
-  try {
-    const result = await admins.where({ openid, enabled: true }).limit(1).get()
-    if (result.data.length > 0) return true
-  } catch (error) {
-  }
-
-  try {
-    const result = await legacyAdmin.where({ openid, enabled: true }).limit(1).get()
-    return result.data.length > 0
-  } catch (error) {
-    return false
-  }
-}
-
-async function hasAdminAccess(openid, adminCode) {
-  return adminCode === 'admin' || await isAdmin(openid)
+  return existsIn([admins, legacyAdmin], { openid, enabled: true })
 }
 
 function appError(message, code) {
@@ -232,8 +267,8 @@ function appError(message, code) {
   return error
 }
 
-async function clearAllData(adminCode) {
-  if (adminCode !== 'admin') {
+async function clearAllData(openid) {
+  if (!(await isAdmin(openid))) {
     throw appError('无权限清空数据', 'permission-denied')
   }
 
@@ -241,8 +276,8 @@ async function clearAllData(adminCode) {
   await clearCollection(orders)
 }
 
-async function clearProducts(adminCode, userId) {
-  if (adminCode !== 'admin') {
+async function clearProducts(openid, userId) {
+  if (!(await isAdmin(openid))) {
     throw appError('无权限清空商品', 'permission-denied')
   }
 
@@ -265,18 +300,21 @@ async function clearCollection(query, rootCollection = query) {
   }
 }
 
-async function listProducts(userId) {
-  const userIdText = String(userId || '').trim()
-  const query = userIdText
-    ? products.where({ userId: userIdText })
-    : products.where({ userId: '__none__' })
-
-  const result = await query
+async function listProducts(openid) {
+  const result = await products.where({ createdBy: openid })
     .orderBy('createdAt', 'desc')
     .limit(100)
     .get()
 
   return result.data.map(normalizeDocId)
+}
+
+async function downloadProductImage(fileID) {
+  const result = await cloud.getTempFileURL({ fileList: [fileID] })
+  const file = result.fileList?.[0]
+  const url = file?.tempFileURL || file?.download_url
+  if (!url) throw appError('图片临时链接生成失败', 'invalid-image')
+  return downloadImageAsBuffer(url)
 }
 
 async function recognizeProductImage(fileID) {
@@ -290,15 +328,7 @@ async function recognizeProductImage(fileID) {
     throw appError('未配置识图 API Key', 'vision-not-configured')
   }
 
-  const tempUrlResult = await cloud.getTempFileURL({
-    fileList: [fileIDText]
-  })
-  const file = tempUrlResult.fileList && tempUrlResult.fileList[0]
-  const imageUrl = file && (file.tempFileURL || file.download_url)
-  if (!imageUrl) {
-    throw appError('image temp url failed', 'invalid-image')
-  }
-  const imageBuffer = await downloadImageAsBuffer(imageUrl)
+  const imageBuffer = await downloadProductImage(fileIDText)
   const imageDataUrl = bufferToImageDataUrl(imageBuffer, resolveImageMimeType('', fileIDText))
 
   const baseUrl = String(process.env.VISION_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '')
@@ -308,31 +338,17 @@ async function recognizeProductImage(fileID) {
   }, getVisionModels(model), [imageDataUrl])
   const content = response && response.choices && response.choices[0] && response.choices[0].message && response.choices[0].message.content
   const parsed = parseJsonContent(content)
-  const product = normalizeRecognizedProduct(parsed)
-  const coverFileID = await createSmartCoverImage(fileIDText, imageBuffer, parsed.crop || parsed.coverCrop || parsed.bbox)
-  if (coverFileID) {
-    product.imageUrl = coverFileID
-  }
-  return product
+  return normalizeRecognizedProduct(parsed)
 }
 
-async function createSmartCoverFromFileID(fileID) {
+async function createSmartCoverFromFileID(fileID, photo) {
   const fileIDText = String(fileID || '').trim()
   if (!fileIDText) {
-    throw appError('????', 'invalid-image')
+    throw appError('图片无效，请重新选择', 'invalid-image')
   }
 
-  const tempUrlResult = await cloud.getTempFileURL({
-    fileList: [fileIDText]
-  })
-  const file = tempUrlResult.fileList && tempUrlResult.fileList[0]
-  const imageUrl = file && (file.tempFileURL || file.download_url)
-  if (!imageUrl) {
-    throw appError('??????????', 'invalid-image')
-  }
-
-  const imageBuffer = await downloadImageAsBuffer(imageUrl)
-  const coverFileID = await createSmartCoverImage(fileIDText, imageBuffer, null)
+  const imageBuffer = await downloadProductImage(fileIDText)
+  const coverFileID = await createSmartCoverImage(imageBuffer, photo)
   return {
     ok: Boolean(coverFileID),
     fileID: coverFileID,
@@ -366,7 +382,6 @@ async function recognizeMenuImages(fileIDs) {
     throw appError('图片临时链接生成失败', 'invalid-image')
   }
 
-  const imageBuffers = await Promise.all(tempUrls.map(url => downloadImageAsBuffer(url)))
   const baseUrl = String(process.env.VISION_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '')
   const model = String(process.env.VISION_MODEL || 'gpt-4o-mini').trim()
   const headers = {
@@ -374,20 +389,7 @@ async function recognizeMenuImages(fileIDs) {
   }
   const response = await callMenuVisionWithFallback(`${baseUrl}/chat/completions`, headers, getVisionModels(model), tempUrls)
   const content = response && response.choices && response.choices[0] && response.choices[0].message && response.choices[0].message.content
-  const recognized = normalizeRecognizedProducts(parseJsonContent(content))
-
-  for (const product of recognized) {
-    const sourceIndex = clampNumber(product.sourceIndex, 0, imageBuffers.length - 1, 0)
-    const sourceBuffer = imageBuffers[sourceIndex]
-    if (!sourceBuffer) continue
-
-    const coverFileID = await createSmartCoverImage(ids[sourceIndex] || ids[0], sourceBuffer, product.crop)
-    if (coverFileID) {
-      product.imageUrl = coverFileID
-    }
-  }
-
-  return recognized
+  return normalizeRecognizedProducts(parseJsonContent(content))
 }
 
 function getVisionModels(primaryModel) {
@@ -472,23 +474,6 @@ async function callMenuVisionWithFallback(url, headers, models, imageUrls) {
   throw lastError || appError('菜单识别服务调用失败', 'vision-request-failed')
 }
 
-async function callTextWithFallback(url, headers, models, payloadBuilder) {
-  let lastError = null
-
-  for (const model of models) {
-    try {
-      return await postJson(url, payloadBuilder(model), headers)
-    } catch (error) {
-      lastError = error
-      if (!shouldTryNextVisionOption(error)) {
-        throw error
-      }
-    }
-  }
-
-  throw lastError || appError('文本解析失败', 'text-request-failed')
-}
-
 function shouldTryNextVisionOption(error) {
   const message = String(error && error.message || '').toLowerCase()
   return [
@@ -511,7 +496,7 @@ function buildVisionPayload(model, imageUrl) {
     messages: [
       {
         role: 'system',
-        content: 'You extract menu product data. Return only one valid JSON object. No markdown. No explanation.'
+        content: 'You identify everyday objects and menu products. Return only one valid JSON object. No markdown. No explanation.'
       },
       {
         role: 'user',
@@ -519,15 +504,13 @@ function buildVisionPayload(model, imageUrl) {
           {
             type: 'text',
             text: [
-              'Extract one drink/snack product from the image.',
+              'Identify the main item, including electronics, fruit, household items, drinks and snacks. Use a short Chinese name such as 手机 or 头戴式耳机. Ignore hands and background clutter. Leave unknown text fields empty. Do not guess brand, model or sugar level.',
               'Return only JSON with fields: name, brand, category, price, defaultSugar, flavor, toppings, size, desc, icon, confidence.',
-              'Also return crop:{x,y,width,height} for the main visible product/drink/snack body, using normalized coordinates from 0 to 1000 relative to the full image.',
-              'The crop should exclude phone UI, black bars, text-only areas, menus, and background as much as possible while keeping the whole product visible.',
               'All text fields must be strings. Do not return objects, arrays, or booleans inside these fields.',
-              'category must be number: 0 coffee, 1 fruit tea, 2 milk tea, 3 convenience/snack, 4 other.',
-              'If price is unclear, use 0. icon must be one Chinese char from: 咖,果,奶,便,其,茶,甜.',
+              'category must be number: 0 coffee, 1 fruit tea, 2 milk tea, 3 convenience/snack, 4 other, 5 everyday objects, electronics or fresh groceries.',
+              'If price is unclear, use 0. icon must be one Chinese char from: 咖,果,奶,便,其,物,茶,甜.',
               'desc should be short, max 28 Chinese chars.',
-              'Example: {"name":"冰美式","brand":"瑞幸","category":0,"price":0,"defaultSugar":"无糖","flavor":"咖啡","toppings":"","size":"大杯","desc":"无糖 大杯","icon":"咖","confidence":0.8,"crop":{"x":320,"y":240,"width":360,"height":430}}'
+              'Example: {"name":"冰美式","brand":"瑞幸","category":0,"price":0,"defaultSugar":"无糖","flavor":"咖啡","toppings":"","size":"大杯","desc":"无糖 大杯","icon":"咖","confidence":0.8}'
             ].join('\n')
           },
           {
@@ -572,17 +555,15 @@ function buildMenuVisionPayload(model, imageUrls) {
               'Extract all sellable drink/snack products from all provided menu/order/option screenshots.',
               'Return JSON: {"products":[...]}',
               'Each product has fields: name, brand, category, price, defaultSugar, flavor, toppings, size, desc, icon, confidence, sourceIndex.',
-              'Also return crop:{x,y,width,height} for each product if there is a main visible product image, using normalized coordinates from 0 to 1000 relative to sourceIndex image.',
-              'The crop should contain the drink/snack/product body, excluding phone UI, black bars, text-only areas, and background when possible.',
               'All text fields must be strings. Do not return objects, arrays, or booleans inside these fields.',
-              'category must be number: 0 coffee, 1 fruit tea, 2 milk tea, 3 convenience/snack, 4 other.',
+              'category must be number: 0 coffee, 1 fruit tea, 2 milk tea, 3 convenience/snack, 4 other, 5 everyday objects, electronics or fresh groceries.',
               'If it is a single product option page, return one product only.',
               'If a package/combo contains multiple clear items, return each clear item as a separate product, and put the combo/package name in desc.',
               'If a package/combo components are unclear or generic, return the package/combo itself as one product and summarize included items in desc.',
               'If one image has many products, return as many distinct product names as visible, but skip prices-only add-ons, delivery fees, ads, tabs, and duplicate option rows.',
               'For option pages, do not create separate products for sugar/ice/topping/size options unless they are actual named sellable products.',
               'If price is unclear, use 0. Do not use add-on price, crossed price, delivery fee, or discount as product price.',
-              'icon must be one Chinese char from: 咖,果,奶,便,其,茶,甜. desc max 28 Chinese chars.',
+              'icon must be one Chinese char from: 咖,果,奶,便,其,物,茶,甜. desc max 28 Chinese chars.',
               'Deduplicate same products across images. Prefer concise Chinese names.',
               'sourceIndex is the zero-based index of the image where this product is most visible.',
               'Example: {"products":[{"name":"冰美式","brand":"瑞幸","category":0,"price":9.9,"defaultSugar":"无糖","flavor":"咖啡","toppings":"","size":"大杯","desc":"无糖 大杯","icon":"咖","confidence":0.8}]}'
@@ -613,7 +594,7 @@ function parseJsonContent(content) {
 
 function normalizeRecognizedProduct(data = {}) {
   const category = normalizeCategory(data.category)
-  const iconMap = ['咖', '果', '奶', '便', '其']
+  const iconMap = ['咖', '果', '奶', '便', '其', '物']
   const defaultIcon = iconMap[category] || '其'
   const descParts = [data.flavor, data.defaultSugar, data.toppings, data.size]
     .map(item => String(item || '').trim())
@@ -668,12 +649,13 @@ function normalizeCategory(value) {
     便利店: 3,
     小零食: 3,
     零食: 3,
-    其他: 4
+    其他: 4,
+    常用物品: 5
   }
   if (Object.prototype.hasOwnProperty.call(categoryMap, text)) {
     return categoryMap[text]
   }
-  return clampNumber(value, 0, 4, 4)
+  return clampNumber(value, 0, 5, 4)
 }
 
 function clampNumber(value, min, max, fallback) {
@@ -686,49 +668,99 @@ function limitText(value, maxLength) {
   return String(value || '').trim().slice(0, maxLength)
 }
 
-async function createSmartCoverImage(fileID, imageBuffer, crop) {
-  const rect = normalizeCrop(crop)
+async function createSmartCoverImage(imageBuffer, photo) {
+  const image = await cutOutSubject(imageBuffer, photo)
+  return uploadCoverBuffer(await image.getBuffer('image/png'))
+}
+
+async function cutOutSubject(imageBuffer, photo = false) {
+  let image
+  try {
+    image = await require('jimp').Jimp.read(imageBuffer)
+  } catch (error) {
+    console.warn('Cover source decode failed:', error.message)
+    throw appError('图片无法解码，请选择 JPG 或 PNG', 'cover-decode-failed')
+  }
+
+  const { width, height } = image.bitmap
+  const maxSide = 1024
+  const scale = maxSide / Math.max(width, height)
+  if (scale < 1) {
+    image.resize({ w: Math.max(1, Math.round(width * scale)), h: Math.max(1, Math.round(height * scale)) })
+  }
+
+  if (hasTransparentSubject(image)) {
+    trimTransparentPixels(image)
+    return image
+  }
+
+  const removeKey = removeBgKey()
+  const edit = process.env.IMAGE_EDIT_ENABLED === 'true'
+  const sourceBuffer = removeKey || edit ? await image.getBuffer('image/png') : null
+  const removeBgBuffer = removeKey && await removeBgImageAsSticker(sourceBuffer, removeKey)
+  const removeBgSticker = await readStickerResult(removeBgBuffer, 'remove.bg')
+  if (removeBgSticker) {
+    cleanupRemoveBgSticker(removeBgSticker)
+    trimTransparentPixels(removeBgSticker)
+    return removeBgSticker
+  }
+
+  if (edit) {
+    const editedBuffer = await editImageAsSticker(sourceBuffer)
+    const editedSticker = await readStickerResult(editedBuffer, 'image edit')
+    if (editedSticker) {
+      trimTransparentPixels(editedSticker)
+      return editedSticker
+    }
+  }
+
+  if (photo) {
+    // Photos from the camera have no menu text or controls to protect.
+    const { data, width, height } = image.bitmap
+    const mask = findConnectedBackground(data, width, height, sampleBorderColor(data, width, height), null, true)
+    const removed = mask.reduce((sum, pixel) => sum + pixel, 0)
+    if (removed < mask.length * 0.05 || removed > mask.length * 0.99) {
+      throw appError('请将商品放在纯色背景前重拍', 'cover-no-subject')
+    }
+    for (let i = 0; i < mask.length; i++) if (mask[i]) data[4 * i + 3] = 0
+    featherTransparentEdge(data, width, height, mask)
+    trimTransparentPixels(image)
+    return image
+  }
+  cropToLikelySubject(image)
+  createTransparentSticker(image)
+  if (!hasTransparentSubject(image)) {
+    console.warn('Local cover processing did not find a transparent subject')
+    throw appError('未能提取商品主体', 'cover-no-subject')
+  }
+  return image
+}
+
+async function readStickerResult(buffer, provider) {
+  if (!buffer || !buffer.length) return null
 
   try {
-    const image = await Jimp.read(imageBuffer)
-    const width = image.bitmap.width
-    const height = image.bitmap.height
-    if (!width || !height) return ''
-
-    if (rect) {
-      const padding = 0.10
-      const x = Math.max(0, Math.round((rect.x - rect.width * padding) * width / 1000))
-      const y = Math.max(0, Math.round((rect.y - rect.height * padding) * height / 1000))
-      const right = Math.min(width, Math.round((rect.x + rect.width * (1 + padding)) * width / 1000))
-      const bottom = Math.min(height, Math.round((rect.y + rect.height * (1 + padding)) * height / 1000))
-      const cropWidth = Math.max(1, right - x)
-      const cropHeight = Math.max(1, bottom - y)
-
-      if (cropWidth < width * 0.98 || cropHeight < height * 0.98) {
-        image.crop({ x, y, w: cropWidth, h: cropHeight })
-      }
-    } else {
-      cropToLikelySubject(image)
-    }
-
-    const sourceBuffer = await getJimpBuffer(image, JimpMime.png)
-    const removeBgBuffer = await removeBgImageAsSticker(sourceBuffer)
-    if (removeBgBuffer) {
-      const stickerImage = await Jimp.read(removeBgBuffer)
-      cleanupRemoveBgSticker(stickerImage)
-      trimTransparentPixels(stickerImage)
-      return await uploadCoverBuffer(await getJimpBuffer(stickerImage, JimpMime.png))
-    }
-
-    const buffer = await createTransparentStickerBuffer(image)
-    const stickerBuffer = process.env.IMAGE_EDIT_ENABLED === 'true'
-      ? await editImageAsSticker(buffer)
-      : null
-    return await uploadCoverBuffer(stickerBuffer || buffer)
+    const image = await require('jimp').Jimp.read(buffer)
+    if (hasTransparentSubject(image)) return image
   } catch (error) {
-    console.error('createSmartCoverImage failed:', error && (error.stack || error.message || error))
-    return ''
+    console.warn('Cover provider returned an unreadable image:', provider)
+    return null
   }
+  console.warn('Cover provider returned no transparent subject:', provider)
+  return null
+}
+
+function hasTransparentSubject(image) {
+  const { data } = image.bitmap
+  let hasBackground = false
+  let hasForeground = false
+  for (let i = 3; i < data.length; i += 4) {
+    const alpha = data[i]
+    if (alpha <= 42) hasBackground = true
+    if (alpha > 70) hasForeground = true
+    if (hasBackground && hasForeground) return true
+  }
+  return false
 }
 
 function cropToLikelySubject(image) {
@@ -856,13 +888,9 @@ function isLikelySubjectPixel(r, g, b) {
   return bright < 170 && sat >= 16
 }
 
-async function createTransparentStickerBuffer(image) {
+function createTransparentSticker(image) {
   const width = image.bitmap.width
   const height = image.bitmap.height
-  if (!width || !height) {
-    return getJimpBuffer(image, JimpMime.png)
-  }
-
   const data = image.bitmap.data
   const background = sampleBorderColor(data, width, height)
   const subjectRows = buildSubjectRowBounds(data, width, height)
@@ -883,7 +911,6 @@ async function createTransparentStickerBuffer(image) {
   removeDistantLightBackground(data, width, height)
   featherTransparentEdge(data, width, height, removeMask)
   trimTransparentPixels(image)
-  return getJimpBuffer(image, JimpMime.png)
 }
 
 function removeDistantLightBackground(data, width, height) {
@@ -1222,7 +1249,7 @@ function buildSubjectRowBounds(data, width, height) {
   return rowBounds
 }
 
-function findConnectedBackground(data, width, height, background, subjectRows) {
+function findConnectedBackground(data, width, height, background, subjectRows, photo = false) {
   const total = width * height
   const visited = new Uint8Array(total)
   const removeMask = new Uint8Array(total)
@@ -1236,7 +1263,9 @@ function findConnectedBackground(data, width, height, background, subjectRows) {
     const row = subjectRows && subjectRows[y]
     if (row && row.max >= row.min && x >= row.min && x <= row.max) return
     const offset = index * 4
-    if (!isBackgroundPixel(data[offset], data[offset + 1], data[offset + 2], background)) return
+    if (photo) {
+      if (rgbDistance({ r: data[offset], g: data[offset + 1], b: data[offset + 2] }, background) > 48) return
+    } else if (!isBackgroundPixel(data[offset], data[offset + 1], data[offset + 2], background)) return
     removeMask[index] = 1
     queue.push(index)
   }
@@ -1485,15 +1514,13 @@ function enqueueAlphaNeighbor(data, width, height, visited, queue, x, y) {
   }
 }
 
-async function removeBgImageAsSticker(imageBuffer) {
-  const apiKey = String(
-    process.env.REMOVE_BG_API_KEY ||
-    process.env.REMOVEBG_API_KEY ||
-    process.env.REMOVE_BG_KEY ||
-    ''
-  ).trim()
-  if (!apiKey) return null
+function removeBgKey() {
+  return [process.env.REMOVE_BG_API_KEY, process.env.REMOVEBG_API_KEY, process.env.REMOVE_BG_KEY]
+    .map(value => String(value || '').trim())
+    .find(value => value && !/^YOUR_/i.test(value))
+}
 
+async function removeBgImageAsSticker(imageBuffer, apiKey) {
   try {
     const result = await postMultipartBuffer('https://api.remove.bg/v1.0/removebg', {
       size: 'preview',
@@ -1510,7 +1537,7 @@ async function removeBgImageAsSticker(imageBuffer) {
 
     return result && result.length ? result : null
   } catch (error) {
-    console.error('remove.bg failed:', error && (error.message || error))
+    console.warn('remove.bg request failed:', error.code || 'unknown', error.statusCode || '')
     return null
   }
 }
@@ -1522,7 +1549,7 @@ async function editImageAsSticker(imageBuffer) {
 
   const baseUrl = String(process.env.VISION_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '')
   try {
-    const result = await postMultipart(`${baseUrl}/images/edits`, {
+    const result = await postMultipartBuffer(`${baseUrl}/images/edits`, {
       model,
       prompt: 'Turn the product in this image into a clean cutout sticker for a drink ordering app. Remove the background completely. Keep the actual drink/snack/product accurate. Output transparent PNG.',
       size: '1024x1024',
@@ -1536,7 +1563,7 @@ async function editImageAsSticker(imageBuffer) {
     }, {
       Authorization: `Bearer ${apiKey}`
     }, 12000)
-    return imageEditResultToBuffer(result)
+    return imageEditResultToBuffer(JSON.parse(result.toString('utf8')))
   } catch (error) {
     return null
   }
@@ -1553,21 +1580,24 @@ function imageEditResultToBuffer(result) {
 
 async function uploadCoverBuffer(buffer) {
   const cloudPath = `smart-covers/${Date.now()}-${Math.random().toString(36).slice(2)}.png`
-  const result = await cloud.uploadFile({
-    cloudPath,
-    fileContent: buffer
-  })
-  return result.fileID || ''
+  try {
+    const result = await cloud.uploadFile({ cloudPath, fileContent: buffer })
+    if (result.fileID) return result.fileID
+  } catch (error) {
+    console.warn('Cover upload failed:', error.errCode || error.code || 'unknown')
+  }
+  throw appError('抠图结果上传失败', 'cover-upload-failed')
 }
 
 async function testImageEditModel() {
+  const { Jimp } = require('jimp')
   const image = new Jimp({ width: 64, height: 64, color: 0xffffffff })
   for (let y = 16; y < 52; y += 1) {
     for (let x = 20; x < 44; x += 1) {
       image.setPixelColor(0xff9f0aff, x, y)
     }
   }
-  const buffer = await getJimpBuffer(image, JimpMime.png)
+  const buffer = await image.getBuffer('image/png')
   const edited = await editImageAsSticker(buffer)
   return {
     model: String(process.env.IMAGE_EDIT_MODEL || ''),
@@ -1590,23 +1620,6 @@ function normalizeCrop(crop) {
     width: clampNumber(width, 1, 1000, 1000),
     height: clampNumber(height, 1, 1000, 1000)
   }
-}
-
-function getJimpBuffer(image, mimeType) {
-  const result = image.getBuffer(mimeType)
-  if (result && typeof result.then === 'function') {
-    return result
-  }
-
-  return new Promise((resolve, reject) => {
-    image.getBuffer(mimeType, (error, buffer) => {
-      if (error) {
-        reject(error)
-        return
-      }
-      resolve(buffer)
-    })
-  })
 }
 
 function bufferToImageDataUrl(buffer, mimeType) {
@@ -1699,65 +1712,6 @@ function postJson(url, data, headers = {}) {
   })
 }
 
-function postMultipart(url, fields, file, headers = {}, timeoutMs = 0) {
-  return new Promise((resolve, reject) => {
-    const boundary = `----corn-menu-${Date.now()}-${Math.random().toString(36).slice(2)}`
-    const parts = []
-
-    Object.entries(fields || {}).forEach(([key, value]) => {
-      parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${value}\r\n`))
-    })
-    parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${file.fieldName}"; filename="${file.filename}"\r\nContent-Type: ${file.contentType}\r\n\r\n`))
-    parts.push(file.buffer)
-    parts.push(Buffer.from(`\r\n--${boundary}--\r\n`))
-
-    const body = Buffer.concat(parts)
-    const request = https.request(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': `multipart/form-data; boundary=${boundary}`,
-        'Content-Length': body.length,
-        ...headers
-      }
-    }, (response) => {
-      let responseBody = ''
-      response.setEncoding('utf8')
-      response.on('data', chunk => {
-        responseBody += chunk
-      })
-      response.on('end', () => {
-        let parsed
-        try {
-          parsed = JSON.parse(responseBody || '{}')
-        } catch (error) {
-          reject(appError('图片编辑服务返回异常', 'image-edit-request-failed'))
-          return
-        }
-
-        if (response.statusCode < 200 || response.statusCode >= 300) {
-          const errorMessage = parsed.error && parsed.error.message
-          reject(appError(errorMessage || '图片编辑服务调用失败', 'image-edit-request-failed'))
-          return
-        }
-
-        resolve(parsed)
-      })
-    })
-
-    if (timeoutMs > 0) {
-      request.setTimeout(timeoutMs, () => {
-        request.destroy(appError('图片编辑服务超时', 'image-edit-timeout'))
-      })
-    }
-
-    request.on('error', () => {
-      reject(appError('图片编辑服务网络异常', 'image-edit-request-failed'))
-    })
-    request.write(body)
-    request.end()
-  })
-}
-
 function postMultipartBuffer(url, fields, file, headers = {}, timeoutMs = 0) {
   return new Promise((resolve, reject) => {
     const boundary = `----corn-menu-${Date.now()}-${Math.random().toString(36).slice(2)}`
@@ -1786,7 +1740,9 @@ function postMultipartBuffer(url, fields, file, headers = {}, timeoutMs = 0) {
       response.on('end', () => {
         const buffer = Buffer.concat(chunks)
         if (response.statusCode < 200 || response.statusCode >= 300) {
-          reject(appError(buffer.toString('utf8') || 'remove.bg failed', 'image-edit-request-failed'))
+          const error = appError('图片处理服务调用失败', 'image-edit-request-failed')
+          error.statusCode = response.statusCode
+          reject(error)
           return
         }
 
@@ -1796,22 +1752,20 @@ function postMultipartBuffer(url, fields, file, headers = {}, timeoutMs = 0) {
 
     if (timeoutMs > 0) {
       request.setTimeout(timeoutMs, () => {
-        request.destroy(appError('remove.bg timeout', 'image-edit-timeout'))
+        request.destroy(appError('图片处理服务超时', 'image-edit-timeout'))
       })
     }
 
-    request.on('error', () => {
-      reject(appError('remove.bg network failed', 'image-edit-request-failed'))
+    request.on('error', error => {
+      reject(error.code === 'image-edit-timeout' ? error : appError('图片处理服务网络异常', 'image-edit-request-failed'))
     })
     request.write(body)
     request.end()
   })
 }
 
-async function addProduct(product = {}, openid) {
-  const now = Date.now()
-  const data = {
-    id: product.id || `goods-${now}`,
+function productFields(product) {
+  return {
     userId: String(product.userId || product.account || '').trim(),
     category: Number(product.category || 0),
     icon: String(product.icon || '其'),
@@ -1821,40 +1775,39 @@ async function addProduct(product = {}, openid) {
     name: String(product.name || '').trim(),
     price: Number(product.price || 0),
     desc: String(product.desc || '暂无描述').trim(),
-    createdBy: openid,
-    createdAt: now,
-    updatedAt: now
   }
+}
 
+function newProduct(product, openid, now) {
+  const data = {
+    ...productFields(product), id: product.id || `goods-${now}`,
+    createdBy: openid, createdAt: now, updatedAt: now
+  }
   validateProduct(data)
+  return data
+}
+
+async function addProduct(product, openid) {
+  const data = newProduct(product, openid, Date.now())
   await products.add({ data })
   return data
 }
 
 async function updateProduct(product = {}, openid) {
   const id = String(product.id || '').trim()
-  const userId = String(product.userId || product.account || '').trim()
   if (!id) {
     throw appError('商品 ID 无效', 'invalid-product-id')
   }
 
-  const result = await products.where({ id, userId }).limit(1).get()
+  const result = await products.where({ id, createdBy: openid }).limit(1).get()
   const doc = result.data[0]
   if (!doc) {
     throw appError('商品不存在或已被删除', 'product-not-found')
   }
 
   const data = {
+    ...productFields(product),
     id,
-    userId,
-    category: Number(product.category || 0),
-    icon: String(product.icon || '其'),
-    imageUrl: String(product.imageUrl || ''),
-    brand: String(product.brand || ''),
-    defaultSugar: String(product.defaultSugar || ''),
-    name: String(product.name || '').trim(),
-    price: Number(product.price || 0),
-    desc: String(product.desc || '暂无描述').trim(),
     updatedBy: openid,
     updatedAt: Date.now()
   }
@@ -1881,15 +1834,14 @@ function validateProduct(data) {
   }
 }
 
-async function deleteProduct(productId, userId) {
+async function deleteProduct(productId, openid) {
   const id = String(productId || '').trim()
-  const userIdText = String(userId || '').trim()
 
   if (!id) {
     throw appError('商品 ID 无效', 'invalid-product-id')
   }
 
-  const result = await products.where({ id, userId: userIdText }).limit(1).get()
+  const result = await products.where({ id, createdBy: openid }).limit(1).get()
   const doc = result.data[0]
 
   if (!doc) {
@@ -1902,13 +1854,8 @@ async function deleteProduct(productId, userId) {
   }
 }
 
-async function listOrders(userId) {
-  const userIdText = String(userId || '').trim()
-  const query = userIdText
-    ? orders.where({ userId: userIdText })
-    : orders.where({ userId: '__none__' })
-
-  const result = await query
+async function listOrders(openid) {
+  const result = await orders.where({ createdBy: openid })
     .orderBy('createdAt', 'desc')
     .limit(100)
     .get()
@@ -1960,8 +1907,8 @@ async function addOrder(order = {}, openid) {
   return data
 }
 
-async function registerOrderNotifier(openid, userId, templateId, adminCode) {
-  if (!(await hasAdminAccess(openid, adminCode))) {
+async function registerOrderNotifier(openid, userId, templateId) {
+  if (!(await isAdmin(openid))) {
     throw appError('无权限开启订单通知', 'permission-denied')
   }
 
@@ -2092,7 +2039,7 @@ function limitNotifyText(value, maxLength) {
   return text.length > maxLength ? text.slice(0, maxLength) : text
 }
 
-async function remindOrder(orderId, userId, openid) {
+async function remindOrder(orderId, openid) {
   const id = String(orderId || '').trim()
   if (!id) {
     throw appError('订单 ID 无效', 'invalid-order-id')
@@ -2108,8 +2055,7 @@ async function remindOrder(orderId, userId, openid) {
     throw appError('订单已结束，不能催单', 'order-finished')
   }
 
-  const userIdText = String(userId || '').trim()
-  const allowed = await isAdmin(openid) || !doc.userId || doc.userId === userIdText
+  const allowed = doc.createdBy === openid || await isAdmin(openid)
   if (!allowed) {
     throw appError('无权限提醒该订单', 'permission-denied')
   }
@@ -2128,7 +2074,7 @@ async function remindOrder(orderId, userId, openid) {
   })
 }
 
-async function cancelOrder(orderId, userId, openid) {
+async function cancelOrder(orderId, openid) {
   const id = String(orderId || '').trim()
   if (!id) {
     throw appError('订单 ID 无效', 'invalid-order-id')
@@ -2144,8 +2090,7 @@ async function cancelOrder(orderId, userId, openid) {
     throw appError('订单已完成，不能取消', 'order-finished')
   }
 
-  const userIdText = String(userId || '').trim()
-  const allowed = await isAdmin(openid) || !doc.userId || doc.userId === userIdText
+  const allowed = doc.createdBy === openid || await isAdmin(openid)
   if (!allowed) {
     throw appError('无权限取消该订单', 'permission-denied')
   }
@@ -2158,7 +2103,7 @@ async function cancelOrder(orderId, userId, openid) {
   })
 }
 
-async function deleteOrder(orderId, userId, openid, adminCode) {
+async function deleteOrder(orderId, openid) {
   const id = String(orderId || '').trim()
   if (!id) {
     throw appError('订单 ID 无效', 'invalid-order-id')
@@ -2170,8 +2115,7 @@ async function deleteOrder(orderId, userId, openid, adminCode) {
     throw appError('订单不存在或已被删除', 'order-not-found')
   }
 
-  const userIdText = String(userId || '').trim()
-  const allowed = await hasAdminAccess(openid, adminCode) || !doc.userId || doc.userId === userIdText
+  const allowed = doc.createdBy === openid || await isAdmin(openid)
   if (!allowed) {
     throw appError('无权限删除该订单', 'permission-denied')
   }
@@ -2182,8 +2126,8 @@ async function deleteOrder(orderId, userId, openid, adminCode) {
   }
 }
 
-async function deleteOrdersByItemName(itemName, adminCode, userId) {
-  if (adminCode !== 'admin') {
+async function deleteOrdersByItemName(itemName, openid, userId) {
+  if (!(await isAdmin(openid))) {
     throw appError('无权限删除订单', 'permission-denied')
   }
 
@@ -2213,8 +2157,8 @@ async function deleteOrdersByItemName(itemName, adminCode, userId) {
   return { removed }
 }
 
-async function updateOrderStatus(orderId, status, openid, adminCode) {
-  if (!(await hasAdminAccess(openid, adminCode))) {
+async function updateOrderStatus(orderId, status, openid) {
+  if (!(await isAdmin(openid))) {
     throw appError('无权限完成订单', 'permission-denied')
   }
 
@@ -2348,10 +2292,6 @@ function buildOrderDoneNotificationCandidates(order = {}) {
       }
     }
   ]
-}
-
-function buildOrderDoneNotificationData(order = {}) {
-  return buildOrderDoneNotificationCandidates(order)[0]
 }
 
 function normalizeDocId(item) {

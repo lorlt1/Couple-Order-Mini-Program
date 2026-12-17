@@ -1,495 +1,141 @@
 <template>
   <view class="page">
-    <view class="hero">
-      <view class="brand-mark">C</view>
-      <text class="eyebrow">Corn's Menu · 专属入口</text>
-      <text class="title">欢迎回来</text>
-      <text class="subtitle">登录后进入自己的页面；管理员需要点击下方入口并填写识别码。</text>
+    <view class="brand">Corn's Menu</view>
+    <view class="welcome">
+      <view class="still-life" aria-hidden="true">
+        <view class="glow" />
+        <image class="sticker mat" src="/static/stickers/mat.png" mode="aspectFit" />
+        <image class="sticker basket" src="/static/stickers/basket.png" mode="aspectFit" />
+        <image class="sticker flask" src="/static/stickers/flask.png" mode="aspectFit" />
+        <image class="sticker berries" src="/static/stickers/strawberry.png" mode="aspectFit" />
+      </view>
+      <text class="title">{{ invited ? '团队邀请' : '一起准备吧' }}</text>
+      <view v-if="invited" class="subtitle">
+        <view>加入后，你们就能一起准备团队清单。</view>
+        <view>你的个人清单仍然只有自己可见。</view>
+      </view>
+      <view v-else class="subtitle">
+        <view>自己的小事，和大家的计划。</view>
+        <view>想买的、要带的，都记得。</view>
+      </view>
     </view>
-
-    <view class="form-panel">
-      <view class="form-group" :class="{ focused: focusAccount }">
-        <text class="label">账号</text>
-        <view class="input-wrap" :class="{ 'input-error': accountError }">
-          <input
-            class="input"
-            v-model="account"
-            placeholder="请输入专属账号"
-            placeholder-class="placeholder"
-            confirm-type="next"
-            maxlength="20"
-            @focus="focusAccount = true"
-            @blur="focusAccount = false"
-          />
-        </view>
-        <text class="error-msg" v-if="accountError">{{ accountError }}</text>
-      </view>
-
-      <view class="form-group" :class="{ focused: focusPassword }">
-        <text class="label">密码</text>
-        <view class="input-wrap" :class="{ 'input-error': passwordError }">
-          <input
-            class="input"
-            type="text"
-            :password="!showPassword"
-            v-model="password"
-            placeholder="请输入密码"
-            placeholder-class="placeholder"
-            confirm-type="done"
-            maxlength="24"
-            @focus="focusPassword = true"
-            @blur="focusPassword = false"
-          />
-          <text class="toggle-pw" @click="showPassword = !showPassword">
-            {{ showPassword ? '隐藏密码' : '显示密码' }}
-          </text>
-        </view>
-        <text class="error-msg" v-if="passwordError">{{ passwordError }}</text>
-      </view>
-
-      <view class="admin-entry" @click="showAdminCode = !showAdminCode">
-        <text>{{ showAdminCode ? '收起管理员入口' : '我是管理员' }}</text>
-      </view>
-
-      <view class="form-group admin-code" v-if="showAdminCode" :class="{ focused: focusAdminCode }">
-        <text class="label">管理员识别码</text>
-        <view class="input-wrap">
-          <input
-            class="input"
-            v-model="adminCode"
-            placeholder="选填，不影响普通用户登录"
-            placeholder-class="placeholder"
-            maxlength="16"
-            @focus="focusAdminCode = true"
-            @blur="focusAdminCode = false"
-          />
-        </view>
-      </view>
-
-      <view class="login-options">
-        <view class="option-item" @click="rememberLogin = !rememberLogin">
-          <text class="check-box" :class="{ checked: rememberLogin }">{{ rememberLogin ? '✓' : '' }}</text>
-          <text>记住账号</text>
-        </view>
-        <view class="option-item" @click="keepLogin = !keepLogin">
-          <text class="check-box" :class="{ checked: keepLogin }">{{ keepLogin ? '✓' : '' }}</text>
-          <text>保持登录</text>
-        </view>
-      </view>
-
-      <button class="primary-btn" :disabled="isLoading" @click="handleLogin">
-        <text>{{ isLoading ? '正在进入...' : '登录' }}</text>
+    <view class="actions">
+      <text v-if="error" class="error">{{ error }}</text>
+      <button class="login" :loading="loading" :disabled="loading" @tap="enter">
+        {{ loading ? '请稍候…' : actionLabel }}
       </button>
-
-      <view class="signup-row">
-        <text class="signup-text">还没有账号？</text>
-        <text class="signup-link" @click="handleSignup">去创建</text>
-      </view>
-    </view>
-
-    <view class="transition-mask" :class="{ show: isLoading || showSuccess }">
-      <view class="loader"></view>
-      <text class="transition-title">{{ showSuccess ? '登录成功' : '正在校验账号' }}</text>
-      <text class="transition-desc">{{ transitionText }}</text>
+      <button v-if="invited && !invalid" class="skip" :disabled="loading" @tap="skipInvite">{{ joined ? '返回首页' : '暂不加入' }}</button>
+      <text v-else class="hint">使用当前微信身份，无需注册或填写密码</text>
     </view>
   </view>
 </template>
 
 <script setup>
-import { ref } from 'vue'
-import { onShow } from '@dcloudio/uni-app'
-import {
-  clearCurrentAccountState,
-  clearRememberedAccount,
-  createSession,
-  getEntryPage,
-  getRememberedAccount,
-  getSession,
-  rememberAccount,
-  verifyUser
-} from '../../utils/auth'
+import { ref, computed } from 'vue'
+import { onShow, onLoad } from '@dcloudio/uni-app'
+import { getShoppingList } from '../../utils/menuApi'
+import { getSession, getEntryPage, loginWithWechat, shouldResumeLogin } from '../../utils/auth'
 
-const account = ref('')
-const password = ref('')
-const adminCode = ref('')
-const focusAccount = ref(false)
-const focusPassword = ref(false)
-const focusAdminCode = ref(false)
-const showPassword = ref(false)
-const showAdminCode = ref(false)
-const isLoading = ref(false)
-const showSuccess = ref(false)
-const transitionText = ref('请稍等一下')
-const accountError = ref('')
-const passwordError = ref('')
-const rememberLogin = ref(false)
-const keepLogin = ref(false)
+const loading = ref(false)
+const error = ref('')
 
-onShow(() => {
-  const session = getSession()
-  if (session?.keepLogin) {
-    uni.reLaunch({ url: getEntryPage(session.role) })
-    return
-  }
+const invited = ref(false)
+const signedIn = ref(!!getSession())
+const joined = ref('')
+const invalid = ref(false)
+let code = ''
+const actionLabel = computed(() => {
+  if (!invited.value) return error.value ? '重新登录' : '微信一键登录'
+  if (joined.value) return '查看团队'
+  if (invalid.value) return '返回首页'
+  return signedIn.value ? '确认加入团队' : '微信登录并加入团队'
+})
 
-  const rememberedAccount = getRememberedAccount()
-  if (rememberedAccount && !account.value) {
-    account.value = rememberedAccount
-    rememberLogin.value = true
+onLoad(query => {
+  if (query?.invite === undefined) return
+  invited.value = true
+  code = String(query.invite).toUpperCase()
+  if (!/^[0-9A-F]{16}$/.test(code)) {
+    invalid.value = true
+    error.value = '邀请不完整，请让创建者重新发送'
   }
 })
 
-function clearErrors() {
-  accountError.value = ''
-  passwordError.value = ''
+onShow(() => {
+  if (!invited.value && shouldResumeLogin() && !error.value) enter()
+})
+
+function skipInvite() {
+  if (loading.value) return
+  invited.value = false
+  code = ''
+  error.value = ''
+  if (getSession() || shouldResumeLogin()) enter()
 }
 
-function clearFormAfterLogin() {
-  password.value = ''
-  adminCode.value = ''
-  showAdminCode.value = false
-  showPassword.value = false
-}
-
-async function handleLogin() {
-  clearErrors()
-  const accountText = account.value.trim()
-  let hasError = false
-
-  if (!accountText) {
-    accountError.value = '请输入账号'
-    hasError = true
-  }
-  if (!password.value) {
-    passwordError.value = '请输入密码'
-    hasError = true
-  }
-  if (hasError) return
-
-  isLoading.value = true
-  transitionText.value = '正在校验账号'
-
-  const result = await verifyUser(accountText, password.value)
-  if (!result.ok) {
-    isLoading.value = false
-    if (result.reason === 'not-found') {
-      accountError.value = '账号不存在'
-    } else if (result.reason === 'network') {
-      passwordError.value = result.message || '登录失败，请稍后重试'
-    } else {
-      passwordError.value = '密码错误'
-    }
-    return
-  }
-
-  const role = showAdminCode.value && adminCode.value.trim() === 'admin' ? 'admin' : 'user'
-  transitionText.value = role === 'admin' ? '正在进入管理页' : '正在进入菜单'
-
-  setTimeout(() => {
-    try {
-      clearCurrentAccountState()
-      const session = createSession(result.user, keepLogin.value, role)
-      if (rememberLogin.value || keepLogin.value) {
-        rememberAccount(result.user.account)
-      } else {
-        clearRememberedAccount()
+async function enter() {
+  if (loading.value) return
+  if (invited.value && invalid.value) return skipInvite()
+  loading.value = true
+  error.value = ''
+  try {
+    if (!getSession()) await loginWithWechat()
+    signedIn.value = true
+    if (invited.value && !joined.value) {
+      try {
+        const team = await getShoppingList('join', { code })
+        joined.value = '/pages/shopping/shopping?key=' + encodeURIComponent(team.listKey)
+      } catch (err) {
+        if (err.code === 'shopping-already-joined') {
+          joined.value = '/pages/teams/teams'
+        } else {
+          invalid.value = ['shopping-invite-expired', 'shopping-invite-invalid'].includes(err.code)
+          throw new Error(invalid.value ? '邀请已失效，请让创建者重新发送' :
+            err.code === 'shopping-room-full' ? '团队已满 12 人' : '暂时无法加入，请稍后重试')
+        }
       }
-      clearFormAfterLogin()
-      showSuccess.value = true
-      setTimeout(() => {
-        uni.reLaunch({ url: getEntryPage(session.role) })
-      }, 420)
-    } catch (error) {
-      isLoading.value = false
-      showSuccess.value = false
-      uni.showToast({ title: '登录状态初始化失败', icon: 'none' })
     }
-  }, 360)
-}
-
-function handleSignup() {
-  uni.navigateTo({ url: '/pages/register/register' })
+    uni.reLaunch({
+      url: invited.value ? joined.value : getEntryPage(),
+      fail: () => {
+        error.value = '页面打开失败，请重试'
+        loading.value = false
+      }
+    })
+  } catch (failure) {
+    error.value = failure?.errMsg ? '微信连接失败，请检查网络后重试' : failure?.message || '登录失败，请稍后重试'
+    loading.value = false
+  }
 }
 </script>
 
-<style>
-page {
-  background: #F7F6F1;
-}
-</style>
-
 <style scoped>
 .page {
+  box-sizing: border-box;
   min-height: 100vh;
-  padding: 112rpx 34rpx 44rpx;
-  box-sizing: border-box;
-  background:
-    radial-gradient(circle at 82% 6%, rgba(255, 214, 10, 0.16), transparent 32%),
-    radial-gradient(circle at 12% 16%, rgba(199, 216, 107, 0.12), transparent 28%),
-    linear-gradient(180deg, #FAF9F4 0%, #F7F6F1 46%, #F2F2ED 100%);
-  animation: fade-in 0.24s ease both;
-}
-
-.hero {
-  width: 574rpx;
-  max-width: 100%;
-  margin: 0 auto;
-  padding: 44rpx 0;
-  box-sizing: border-box;
-}
-
-.brand-mark {
-  width: 96rpx;
-  height: 96rpx;
-  border-radius: 28rpx;
-  background: rgba(255, 159, 10, 0.16);
-  color: #A85F00;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 48rpx;
-  font-weight: 900;
-  margin-bottom: 36rpx;
-  border: 1px solid rgba(255, 159, 10, 0.22);
-  box-shadow: 0 12rpx 30rpx rgba(60, 60, 67, 0.10);
-}
-
-.eyebrow {
-  display: block;
-  font-size: 26rpx;
-  font-weight: 800;
-  color: #A85F00;
-  margin-bottom: 16rpx;
-  line-height: 1.45;
-}
-
-.title {
-  display: block;
-  font-size: 64rpx;
-  font-weight: 900;
-  color: #1D1D1F;
-  line-height: 1.12;
-}
-
-.subtitle {
-  display: block;
-  margin-top: 22rpx;
-  font-size: 28rpx;
-  line-height: 1.58;
-  color: #6E6E73;
-}
-
-.form-panel {
-  width: 574rpx;
-  max-width: 100%;
-  margin: 0 auto;
-  background: rgba(255, 255, 255, 0.84);
-  border: 1px solid rgba(60, 60, 67, 0.10);
-  border-radius: 36rpx;
-  padding: 42rpx 38rpx 34rpx;
-  box-shadow: 0 26rpx 58rpx rgba(60, 60, 67, 0.11);
-  backdrop-filter: blur(24rpx);
-}
-
-.form-group {
-  margin-bottom: 34rpx;
-}
-
-.admin-code {
-  margin-top: 18rpx;
-}
-
-.label {
-  display: block;
-  font-size: 25rpx;
-  font-weight: 800;
-  color: #6E6E73;
-  margin-bottom: 16rpx;
-  line-height: 1.45;
-}
-
-.input-wrap {
-  min-height: 88rpx;
-  border-radius: 24rpx;
-  background: rgba(242, 242, 247, 0.82);
-  border: 2rpx solid transparent;
-  display: flex;
-  align-items: center;
-  padding: 0 28rpx;
-  box-sizing: border-box;
-  transition: border-color 0.2s, background 0.2s, box-shadow 0.2s;
-}
-
-.form-group.focused .input-wrap {
-  background: #fff;
-  border-color: rgba(255, 159, 10, 0.56);
-  box-shadow: 0 0 0 6rpx rgba(255, 159, 10, 0.12);
-}
-
-.input-wrap.input-error {
-  border-color: #d95745;
-  background: #fff7f5;
-}
-
-.input {
-  flex: 1;
-  height: 86rpx;
-  font-size: 28rpx;
-  color: #1D1D1F;
-}
-
-.placeholder {
-  color: #AEAEB2;
-}
-
-.toggle-pw {
-  font-size: 24rpx;
-  font-weight: 800;
-  color: #A85F00;
-  padding-left: 18rpx;
-}
-
-.admin-entry {
-  margin: -10rpx 0 22rpx;
-  color: #8E8E93;
-  font-size: 24rpx;
-  font-weight: 800;
-}
-
-.login-options {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18rpx;
-  margin: -4rpx 0 28rpx;
-}
-
-.option-item {
-  display: flex;
-  align-items: center;
-  gap: 10rpx;
-  color: #6E6E73;
-  font-size: 24rpx;
-  font-weight: 800;
-}
-
-.check-box {
-  width: 34rpx;
-  height: 34rpx;
-  border-radius: 10rpx;
-  border: 2rpx solid rgba(60, 60, 67, 0.18);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #1D1D1F;
-  font-size: 22rpx;
-  box-sizing: border-box;
-}
-
-.check-box.checked {
-  background: #FFB340;
-  border-color: #FFB340;
-}
-
-.error-msg {
-  display: block;
-  margin-top: 10rpx;
-  font-size: 23rpx;
-  color: #d95745;
-}
-
-.primary-btn {
-  height: 98rpx;
-  border-radius: 28rpx;
-  background: #FFB340;
-  color: #1D1D1F;
-  font-size: 31rpx;
-  font-weight: 900;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 14rpx 30rpx rgba(255, 159, 10, 0.22);
-}
-
-.primary-btn::after {
-  border: 0;
-}
-
-.primary-btn[disabled] {
-  opacity: 0.78;
-}
-
-.signup-row {
-  margin-top: 28rpx;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8rpx;
-}
-
-.signup-text {
-  font-size: 26rpx;
-  color: #8E8E93;
-}
-
-.signup-link {
-  font-size: 26rpx;
-  font-weight: 900;
-  color: #A85F00;
-}
-
-.transition-mask {
-  position: fixed;
-  inset: 0;
-  background: rgba(247, 246, 241, 0.96);
+  padding: 128rpx 48rpx calc(70rpx + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 18rpx;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.2s ease;
-  z-index: 100;
+  background: radial-gradient(circle at 85% 0%, #FFF3C7, transparent 38%),
+    linear-gradient(180deg, #FAF9F4, #F4F3ED);
 }
-
-.transition-mask.show {
-  opacity: 1;
-  pointer-events: all;
-}
-
-.loader {
-  width: 74rpx;
-  height: 74rpx;
-  border-radius: 50%;
-  border: 8rpx solid rgba(255, 179, 64, 0.25);
-  border-top-color: #FFB340;
-  animation: spin 0.8s linear infinite;
-}
-
-.transition-title {
-  font-size: 34rpx;
-  font-weight: 900;
-  color: #1D1D1F;
-}
-
-.transition-desc {
-  font-size: 25rpx;
-  color: #6E6E73;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
+.brand { color: #A85F00; font-size: 27rpx; font-weight: 800; }
+.welcome { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 60rpx 0 86rpx; }
+.still-life { position: relative; width: 500rpx; height: 340rpx; margin-bottom: 44rpx; }
+.glow { position: absolute; inset: 10rpx 90rpx; border-radius: 50%; background: #FCECC0; }
+.sticker { position: absolute; filter: drop-shadow(0 12rpx 12rpx rgba(104,72,17,.15)); }
+.mat { width: 192rpx; height: 170rpx; left: 6rpx; bottom: 24rpx; transform: rotate(-12deg); }
+.basket { width: 272rpx; height: 272rpx; left: 107rpx; bottom: 38rpx; transform: rotate(-4deg); }
+.flask { width: 148rpx; height: 220rpx; right: 19rpx; bottom: 23rpx; transform: rotate(10deg); }
+.berries { width: 99rpx; height: 99rpx; right: 136rpx; bottom: 0; transform: rotate(10deg); }
+.title { color: #20201E; font-size: 64rpx; line-height: 1.35; font-weight: 900; }
+.subtitle, .hint, .error { display: block; text-align: center; color: #71716D; }
+.subtitle { font-size: 28rpx; line-height: 1.8; margin-top: 22rpx; }
+.login { background: #829511; color: #FFF; border-radius: 32rpx; line-height: 100rpx; font-size: 32rpx; font-weight: 800; box-shadow: 0 14rpx 30rpx rgba(129,147,17,.19); }
+.login::after { border: 0; }
+.login[disabled] { background: #A1AF53; color: #FFF; }
+.skip { background: transparent; margin-top: 12rpx; font-size: 28rpx; color: #805100; }
+.skip::after { border: 0; }
+.hint { margin-top: 28rpx; font-size: 24rpx; }
+.error { margin-bottom: 22rpx; font-size: 26rpx; color: #A04E27; }
 </style>

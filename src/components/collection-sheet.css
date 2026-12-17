@@ -1,0 +1,13 @@
+.veil { position:fixed; inset:0; z-index:3000; display:flex; align-items:flex-end; background:rgba(36,30,19,.36); color:#23211e; }
+.sheet { width:100%; box-sizing:border-box; background:#fff; border-radius:38rpx 38rpx 0 0; padding:34rpx 32rpx calc(32rpx + env(safe-area-inset-bottom)); }
+.head { display:flex; align-items:center; gap:16rpx; margin-bottom:25rpx; }
+.intro { flex:1; min-width:0; }
+.title,.meta { display:block; }
+.title { font-size:34rpx; font-weight:800; }
+.meta,.empty,.notice { color:#77736d; font-size:24rpx; margin-top:8rpx; }
+.empty,.notice { padding:56rpx 0; text-align:center; }
+.notice { color:#986114; }
+.sheet button { padding:0; margin:0; font-weight:700; }
+.sheet button::after { border:0; }
+.sheet .close { width:62rpx; line-height:62rpx; background:#f4f4f5; color:#777; font-size:36rpx; border-radius:20rpx; }
+.scroll { max-height:55vh; }

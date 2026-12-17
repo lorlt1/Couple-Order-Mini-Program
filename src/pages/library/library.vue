@@ -1,11 +1,11 @@
 ﻿<template>
-  <view class="page" :class="{ manager: isManager }">
+  <view class="page">
     <view class="top-bar">
-      <view class="home-mini" v-if="!isManager" @click="goHome">‹ 首页</view>
+      <view class="home-mini" @click="goHome">‹ 首页</view>
       <view>
         <text class="store-label">Corn's Menu</text>
-        <text class="top-title">{{ isManager ? '商品管理' : '今天想喝什么' }}</text>
-        <text class="top-subtitle">{{ isManager ? '添加、编辑和整理常点商品。' : '选好喜欢的，放进购物车。' }}</text>
+        <text class="top-title">我的物品库</text>
+        <text class="top-subtitle">收藏常用物品，点开就能加入私人清单。</text>
       </view>
     </view>
 
@@ -14,7 +14,7 @@
       <input
         class="search-input"
         v-model="search"
-        placeholder="搜索商品名称"
+        placeholder="搜索物品名称"
         placeholder-class="placeholder"
         maxlength="20"
       />
@@ -22,8 +22,12 @@
     </view>
 
     <scroll-view class="tabs" scroll-x :show-scrollbar="false">
+      <view class="tab-item" :class="{ active:activeTab===-1 }" @tap="activeTab=-1">全部</view>
+      <view class="tab-item" :class="{ active:activeTab===5 }" @tap="activeTab=5">常用物品</view>
+      <view class="tab-item" :class="{ active:activeTab===-2 }" @tap="activeTab=-2">喜欢的</view>
+      <view class="tab-item" @tap="showAlbum=true">我的贴纸</view>
       <view
-        v-for="(tab, index) in categories"
+        v-for="(tab, index) in categories.slice(0,5)"
         :key="tab"
         class="tab-item"
         :class="{ active: activeTab === index }"
@@ -37,125 +41,74 @@
       <view class="product-grid" v-if="filteredList.length">
         <view
           class="product-card"
-          :class="[`theme-${item.category}`, { flipping: flippingProductId === item.id }]"
-          v-for="item in filteredList"
-          :key="item.id"
-          :data-id="item.id"
-          @tap="handleProductTap"
+          v-for="product in filteredList"
+          :key="product.id"
+          :class="{ flipping: flippingProductId === product.id }"
+          @tap="showDetail(product)"
         >
-          <view class="product-flip">
-            <view class="product-face product-front">
-              <view class="stamp-ring">
-                <view class="stamp-mark">
-                  <text>Corn's Menu</text>
-                  <text>{{ stampCategoryText(item) }}</text>
-                </view>
-                <view class="product-cutout">
-                  <image class="product-image" v-if="item.imageUrl" :src="item.imageUrl" mode="aspectFit" />
-                  <text class="product-icon" v-else>{{ productFallbackText(item) }}</text>
-                </view>
-              </view>
-              <text class="product-name">{{ item.name }}</text>
-            </view>
+          <view class="display-stage">
+            <image lazy-load class="product-image"
+              :src="product.imageUrl && failedImages[product.id] !== product.imageUrl ? product.imageUrl : defaultSticker(product.name)"
+              mode="aspectFit" @error="imageFailed(product)" />
           </view>
+          <text class="product-name">{{ product.name }}</text>
         </view>
       </view>
 
       <view class="empty-state" v-else-if="searchKeyword">
         <view class="empty-icon">⌕</view>
-        <text class="empty-title">没有找到商品</text>
+        <text class="empty-title">没有找到物品</text>
         <text class="empty-desc">换个关键词，或者清空搜索看看。</text>
         <view class="empty-add-btn" @tap="clearSearch">清空搜索</view>
       </view>
 
+      <view class="empty-state" v-else-if="activeTab === -2">
+        <view class="empty-icon">♡</view>
+        <text class="empty-title">还没有喜欢的物品</text>
+        <text class="empty-desc">在物品详情点「喜欢」，就能在这台设备上快速找到。</text>
+        <view class="empty-add-btn" @tap="activeTab=-1">查看全部</view>
+      </view>
       <view class="empty-state" v-else>
         <view class="empty-icon">+</view>
-        <text class="empty-title">这个分类还没有商品</text>
-        <text class="empty-desc">点击右下角按钮，添加第一件商品。</text>
+        <text class="empty-title">这个分类还没有物品</text>
+        <text class="empty-desc">点击右下角按钮，添加第一件物品。</text>
       </view>
     </view>
 
     <view class="floating-add" @click="openAddModal">+</view>
-
-    <view class="cart-bar" v-if="canOrder && cart.length">
-      <view class="cart-left" @click="showCartDetail = !showCartDetail">
-        <view class="cart-icon-wrap">
-          <text class="cart-icon">单</text>
-          <text class="cart-badge">{{ cartCount }}</text>
-        </view>
-        <view class="cart-total">
-          <text class="total-price">{{ cartCount }} 件</text>
-          <text class="total-label">查看已选商品</text>
-        </view>
-      </view>
-      <view class="checkout-btn" :class="{ disabled: isCheckingOut }" @click="handleCheckout">
-        {{ isCheckingOut ? '提交中' : '下单' }}
-      </view>
-    </view>
-
-    <view class="empty-cart" v-if="canOrder && !isManager && !cart.length">
-      <text class="empty-text">购物车为空</text>
-    </view>
-
-    <view class="cart-detail-overlay show" v-if="canOrder && showCartDetail" @tap="showCartDetail = false">
-      <view class="cart-detail" @tap.stop>
-        <view class="cart-detail-header">
-          <view>
-            <text class="cart-detail-title">购物车</text>
-            <text class="cart-detail-sub">{{ cartCount }} 件已选</text>
-          </view>
-          <view class="cart-header-actions">
-            <text class="clear-btn" @tap="clearCart">清空</text>
-            <text class="cart-close-btn" @tap="showCartDetail = false">×</text>
-          </view>
-        </view>
-        <scroll-view class="cart-items" scroll-y>
-          <view class="cart-item" v-for="item in cart" :key="cartItemKey(item)">
-            <image class="cart-item-image" v-if="item.imageUrl" :src="item.imageUrl" mode="aspectFill" />
-            <text class="cart-item-icon" v-else>{{ productFallbackText(item) }}</text>
-            <view class="cart-item-info">
-              <text class="cart-item-name">{{ displayCartName(item) }}</text>
-              <text class="cart-item-price">{{ displayCartMeta(item) }}</text>
-            </view>
-            <view class="cart-item-qty">
-              <view class="qty-btn" @click="decrease(item)">−</view>
-              <text class="qty-num">{{ displayCartCount(item) }}</text>
-              <view class="qty-btn plus" @click="addToCart(item)">+</view>
-            </view>
-          </view>
-        </scroll-view>
-        <view class="note-field">
-          <text class="note-label">备注</text>
-          <input
-            class="note-input"
-            v-model="orderNote"
-            placeholder="例：少冰、今天想喝热的"
-            placeholder-class="placeholder"
-            maxlength="32"
-            always-embed="true"
-          />
-        </view>
-      </view>
-    </view>
 
     <block v-if="showAddModal">
     <view class="add-overlay show" @tap="closeAddModal">
       <view class="add-modal" @tap.stop>
         <view class="add-modal-header">
           <view>
-            <text class="add-modal-title">{{ editingProductId ? '编辑商品' : '添加商品' }}</text>
-            <text class="add-modal-sub">{{ editingProductId ? '把信息改准确一点。' : '拍照识别后确认，再保存入库。' }}</text>
+            <text class="add-modal-title">{{ editingProductId ? '编辑物品' : '添加物品' }}</text>
+            <text class="add-modal-sub">{{ editingProductId ? '把信息改准确一点。' : '输入名称自动配图，也可以拍照识别。' }}</text>
           </view>
-          <view class="add-header-actions">
-            <text class="scan-btn cover" @tap="chooseProductImage">封面</text>
-            <text class="scan-btn" :class="{ loading: isRecognizing || isBatchRecognizing }" @tap="chooseAndRecognizeAny">
-              {{ isRecognizing || isBatchRecognizing ? '识别中' : '识图' }}
-            </text>
-            <text class="add-modal-close" @tap="closeAddModal">×</text>
-          </view>
+          <text class="add-modal-close" @tap="closeAddModal">×</text>
         </view>
 
         <view class="add-form">
+          <view class="cover-panel">
+            <view class="cover-preview" @tap="chooseProductImage">
+              <image class="product-image" :src="addImageUrl || defaultSticker(addName)" mode="aspectFit" />
+            </view>
+            <view class="cover-tools">
+              <view class="cover-heading">
+                <text>物品封面</text>
+                <text class="photo-link" @tap="chooseProductImage">{{ originalPhoto ? '换照片' : '选照片' }}</text>
+              </view>
+              <view class="cover-options">
+                <text :class="{ picked: !addImageUrl }" @tap="selectCover('auto')">推荐贴纸</text>
+                <text :class="{ picked: !!addImageUrl && addImageUrl === originalPhoto }" @tap="selectCover('original')">原图</text>
+                <text :class="{ picked: !!addImageUrl && addImageUrl === cutoutPhoto }" @tap="selectCover('cutout')">{{ cutting ? '处理中' : '抠图' }}</text>
+              </view>
+            </view>
+          </view>
+          <view class="scan-row">
+            <view @tap="chooseAndRecognizeAny(false)">{{ isRecognizing ? '识别中…' : '拍照 / 识别单品' }}</view>
+            <view v-if="!editingProductId" @tap="chooseAndRecognizeAny(true)">{{ isBatchRecognizing ? '导入中…' : '导入菜单' }}</view>
+          </view>
           <view class="recognition-card" v-if="recognitionText">
             <text class="recognition-title">识别结果</text>
             <text class="recognition-desc">{{ recognitionText }}</text>
@@ -175,7 +128,7 @@
           </view>
 
           <view class="add-field">
-            <text class="add-label">商品名称</text>
+            <text class="add-label">物品名称</text>
             <input class="add-input" v-model="addName" placeholder="例：冰美式" placeholder-class="placeholder" maxlength="16" always-embed="true" />
           </view>
           <view class="add-field">
@@ -218,15 +171,9 @@
             <input class="add-input" v-model="addDesc" placeholder="例：少冰、三分糖" placeholder-class="placeholder" maxlength="28" always-embed="true" />
           </view>
 
-          <view class="cover-chip" v-if="addImageUrl" @click="chooseProductImage">
-            <image class="cover-chip-image" :src="addImageUrl" mode="aspectFill" />
-            <text class="cover-chip-text">已设置封面</text>
-          </view>
-
           <view class="add-actions">
             <view class="add-cancel" @click="closeAddModal">取消</view>
-            <view class="add-confirm" v-if="editingProductId" @click="saveGoods">保存修改</view>
-            <view class="add-confirm" v-else @click="saveGoods">确认添加</view>
+            <view class="add-confirm" @click="saveGoods">{{ isSavingGoods ? '保存中…' : editingProductId ? '保存修改' : '确认添加' }}</view>
           </view>
         </view>
       </view>
@@ -241,9 +188,10 @@
         </view>
         <view class="detail-body" v-if="detailItem">
           <text class="detail-name">{{ detailItem.name }}</text>
+          <view class="like" @tap="toggleLike">{{ likes.includes(detailItem.id) ? '♥ 已喜欢' : '♡ 喜欢' }}</view>
           <text class="detail-brand" v-if="detailItem.brand && detailItem.brand !== '自定义'">{{ detailItem.brand }}</text>
           <text class="detail-desc">{{ detailItem.desc }}</text>
-          <view class="detail-options" v-if="!isManager && detailNeedsOptions">
+          <view class="detail-options" v-if="detailNeedsOptions">
             <view class="detail-option-group">
               <text class="detail-option-title">甜度</text>
               <view class="detail-option-row">
@@ -290,57 +238,81 @@
               />
             </view>
           </view>
+          <view class="destination">
+            <button v-for="dest in destinations" :key="dest.kind" class="detail-shopping-btn" :disabled="isAddingToList" @tap="addDetailToShoppingList(dest.kind)">{{dest.label}}</button>
+          </view>
           <view class="detail-actions">
             <view class="detail-delete-btn" @tap="deleteDetailProduct">删除</view>
             <view class="detail-edit-btn" @tap="editDetailProduct">编辑</view>
-            <view class="detail-cart-btn" v-if="!isManager" @tap="addDetailToCart">加入购物车</view>
           </view>
         </view>
       </view>
     </view>
     </block>
-    <BottomNav active="order" />
+    <StickerAlbum v-if="showAlbum" @close="showAlbum=false"/>
+    <BottomNav active="library" parent="mine" />
   </view>
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
+import { choosePhotos } from '../../utils/photos'
+import StickerAlbum from '../../components/StickerAlbum.vue'
 import BottomNav from '../../components/BottomNav.vue'
-import { ORDER_DONE_NOTIFY_TEMPLATE_ID } from '../../config/cloud'
 import {
-  addOrder,
   addProduct,
+  addProducts,
+  cachedProducts,
   createSmartCover,
   deleteProduct,
   getErrorMessage,
+  personalList,
   listProducts,
   recognizeMenuImages,
   recognizeProductImage,
   uploadProductImage,
   updateProduct
 } from '../../utils/menuApi'
-import { getSession, isAdmin } from '../../utils/auth'
+import { defaultSticker } from '../../utils/stickers'
+import { getSession } from '../../utils/auth'
 
-const categories = ['咖啡', '果茶', '奶茶', '便利店', '其他']
+const categories = ['咖啡', '果茶', '奶茶', '便利店', '其他', '常用物品']
 
-const icons = ['咖', '果', '奶', '便', '其', '茶', '甜']
+const icons = ['咖', '果', '奶', '便', '其', '物']
 const search = ref('')
-const activeTab = ref(0)
-const showCartDetail = ref(false)
+const activeTab = ref(-1)
 const showAddModal = ref(false)
 const showDetailModal = ref(false)
 const detailModalReady = ref(false)
 const flippingProductId = ref('')
-const cart = ref([])
-const menuItems = ref([])
+const menuItems = shallowRef([])
+const failedImages = ref({})
+function imageFailed(product) {
+  if (product.imageUrl) failedImages.value[product.id] = product.imageUrl
+}
+const likes = ref([])
+const likesKey = () => 'cornLikes:' + activeAccount.value
+function toggleLike() {
+  const id = detailItem.value?.id
+  if (!id || getSession()?.userId !== activeAccount.value) return
+  const next = likes.value.includes(id) ? likes.value.filter(value => value !== id) : [id, ...likes.value]
+  try {
+    uni.setStorageSync(likesKey(),next)
+    likes.value = next
+  } catch {
+    uni.showToast({title:'本机保存失败',icon:'none'})
+  }
+}
 const detailItem = ref(null)
 const detailSugar = ref('')
 const detailSize = ref('')
 const detailTopping = ref('无小料')
 const detailCustomTopping = ref('')
-const orderNote = ref('')
-const isCheckingOut = ref(false)
+const isAddingToList = ref(false)
+let pendingHouseholdItem
+const destinations = [{kind:'need',label:'我需要'},{kind:'bring',label:'我要带'},{kind:'buy',label:'我要买'}]
+const showAlbum = ref(false)
 
 const addName = ref('')
 const addPrice = ref('')
@@ -352,13 +324,16 @@ const customBrand = ref('')
 const addDefaultSugar = ref('五分糖')
 const addCategory = ref(0)
 const editingProductId = ref('')
+const originalPhoto = ref('')
+const cutoutPhoto = ref('')
+const cutting = ref(false)
+const busy = computed(() => cutting.value || isSavingGoods.value || isRecognizing.value || isBatchRecognizing.value)
+const isSavingGoods = ref(false)
 const isRecognizing = ref(false)
 const isBatchRecognizing = ref(false)
 const recognitionText = ref('')
 const recognitionTaskId = ref(0)
-const isManager = ref(false)
 const activeAccount = ref('')
-const canOrder = computed(() => !isManager.value)
 
 const searchKeyword = computed(() => cleanRecognizedText(search.value, 20).toLowerCase())
 
@@ -372,171 +347,61 @@ onShow(() => {
   if (activeAccount.value && activeAccount.value !== accountKey) {
     resetRuntimeState()
   }
+  if (activeAccount.value !== accountKey) menuItems.value = normalizeProductList(cachedProducts())
   activeAccount.value = accountKey
-  isManager.value = isAdmin()
-  if (!canOrder.value) {
-    cart.value = []
-    orderNote.value = ''
-    showCartDetail.value = false
-  }
+  likes.value = uni.getStorageSync(likesKey()) || []
   loadProducts()
 })
 
+const searchIndex = computed(() => menuItems.value.map(item =>
+  [item.name, item.desc, item.brand, stampCategoryText(item)].join(' ').toLowerCase()
+))
+
 const filteredList = computed(() => {
   const keyword = searchKeyword.value
-  return normalizeProductList(menuItems.value).filter(item => {
-    const matchedCategory = keyword || item.category === activeTab.value
-    const searchable = [
-      item.name,
-      item.desc,
-      item.brand,
-      stampCategoryText(item)
-    ].map(value => cleanRecognizedText(value, 40).toLowerCase()).join(' ')
-    const matchedKeyword = !keyword || searchable.includes(keyword)
-    return matchedCategory && matchedKeyword
-  })
-})
-
-const cartCount = computed(() => cart.value.reduce((sum, item) => sum + safeCount(item && item.count), 0))
-function safeCount(value) {
-  const count = Number(value)
-  return Number.isFinite(count) && count > 0 ? Math.max(1, Math.round(count)) : 1
-}
-
-function normalizeCartItem(item = {}, productMap = null) {
-  if (!item || typeof item !== 'object') return null
-  const id = cleanRecognizedText(item.id, 80)
-  if (!id) return null
-
-  const matched = productMap && productMap.get(id)
-  const source = matched ? { ...item, ...matched, sugar: item.sugar, count: item.count } : item
-  const name = cleanRecognizedText(source.name, 24)
-  if (!name) return null
-
-  return {
-    ...source,
-    id,
-    name,
-    brand: cleanRecognizedText(source.brand, 16) || '自定义',
-    desc: cleanRecognizedText(source.desc, 28) || '暂无描述',
-    icon: cleanRecognizedText(source.icon, 1) || icons[clampCategory(source.category)] || '其',
-    imageUrl: normalizeCoverUrl(source.imageUrl),
-    sugar: cleanRecognizedText(source.sugar, 40),
-    category: clampCategory(source.category),
-    price: Number(source.price || 0),
-    count: safeCount(source.count)
+  if (!keyword) {
+    if (activeTab.value === -1) return menuItems.value
+    return menuItems.value.filter(item => activeTab.value === -2 ? likes.value.includes(item.id) : item.category === activeTab.value)
   }
-}
-
-function displayCartName(item) {
-  return cleanRecognizedText(item && item.name, 24) || '未命名商品'
-}
-
-function displayCartMeta(item) {
-  return cleanRecognizedText(item && item.sugar, 40) ||
-    cleanRecognizedText(item && item.brand, 16) ||
-    '已选'
-}
-
-function displayCartCount(item) {
-  return safeCount(item && item.count)
-}
-
-function productFallbackText(item = {}) {
-  const text = String(
-    (item.brand && item.brand !== '自定义' ? item.brand : '') ||
-    item.name ||
-    item.icon ||
-    '饮'
-  ).trim()
-  return text.slice(0, 2)
-}
-
-function stampBrand(item = {}) {
-  const brand = String(item.brand && item.brand !== '自定义' ? item.brand : 'Corn Menu').trim()
-  return brand.toUpperCase().slice(0, 18)
-}
+  const index = searchIndex.value
+  return menuItems.value.filter((_, i) => index[i].includes(keyword))
+})
 
 function stampCategoryText(item = {}) {
   const category = categories[Number(item.category || 0)]
-  return category || '想喝'
+  return category || '其他'
 }
 
 async function loadProducts() {
   try {
-    menuItems.value = normalizeProductList(await listProducts())
-    pruneCartItems()
-    applyPendingReorder()
+    const current = menuItems.value
+    const rows = await listProducts()
+    if (menuItems.value === current) menuItems.value = normalizeProductList(rows)
   } catch (error) {
-    cart.value = []
-    uni.showToast({ title: getErrorMessage(error, '商品加载失败'), icon: 'none' })
+    uni.showToast({ title: getErrorMessage(error, '物品加载失败'), icon: 'none' })
   }
 }
 
 function normalizeProductList(products = []) {
   const seen = new Set()
-  return (Array.isArray(products) ? products : [])
-    .map(raw => {
-      const item = raw && typeof raw === 'object' ? raw : {}
-      const category = clampCategory(item.category)
-      return {
-        ...item,
-        id: cleanRecognizedText(item.id, 80) || `local-${cleanRecognizedText(item.name, 24)}-${category}`,
-        name: cleanRecognizedText(item.name, 24),
-        brand: cleanRecognizedText(item.brand, 16) || '自定义',
-        desc: cleanRecognizedText(item.desc, 28) || '暂无描述',
-        icon: cleanRecognizedText(item.icon, 1) || icons[category] || '其',
-        imageUrl: normalizeCoverUrl(item.imageUrl),
-        category,
-        price: Number(item.price || 0) > 0 ? Number(item.price) : 1
-      }
+  const result = []
+  for (const item of Array.isArray(products) ? products : []) {
+    if (!item) continue
+    const category = clampCategory(item.category)
+    const name = cleanRecognizedText(item.name, 24)
+    const id = cleanRecognizedText(item.id, 80) || `local-${name}-${category}`
+    if (!name || seen.has(id)) continue
+    seen.add(id)
+    result.push({
+      ...item, id, name, category,
+      brand: cleanRecognizedText(item.brand, 16) || '自定义',
+      desc: cleanRecognizedText(item.desc, 28) || '暂无描述',
+      icon: cleanRecognizedText(item.icon, 1) || icons[category] || '其',
+      imageUrl: normalizeCoverUrl(item.imageUrl),
+      price: Number(item.price || 0) > 0 ? Number(item.price) : 1
     })
-    .filter(item => item.id && item.name)
-    .filter(item => {
-      const key = item.id
-      if (seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
-}
-
-function pruneCartItems() {
-  const productMap = new Map(menuItems.value.map(item => [item.id, item]))
-  cart.value = cart.value
-    .map(item => normalizeCartItem(item, productMap))
-    .filter(item => item && productMap.has(item.id))
-  if (!cart.value.length) {
-    showCartDetail.value = false
   }
-}
-
-function reorderKey() {
-  const session = getSession()
-  return `cornMenuPendingReorder:${session?.userId || session?.account || 'guest'}`
-}
-
-function applyPendingReorder() {
-  if (!canOrder.value) return
-  const pendingItems = uni.getStorageSync(reorderKey()) || []
-  if (!Array.isArray(pendingItems) || !pendingItems.length) return
-
-  const productMap = new Map(menuItems.value.map(item => [item.id, item]))
-  pendingItems.forEach(item => {
-    const product = normalizeCartItem(item, productMap)
-    if (!product || !productMap.has(product.id)) return
-    const count = safeCount(item.count)
-    const found = cart.value.find(cartItem => cartItemKey(cartItem) === cartItemKey(product))
-    if (found) {
-      found.count = safeCount(found.count) + count
-    } else {
-      cart.value.push({
-        ...product,
-        count
-      })
-    }
-  })
-  uni.removeStorageSync(reorderKey())
-  uni.showToast({ title: '已加入购物车', icon: 'none' })
+  return result
 }
 
 const brandOptions = ['自定义', '瑞幸', '星巴克', '喜茶', '奈雪的茶', '古茗', '茶百道', '霸王茶姬', '沪上阿姨', '蜜雪冰城', 'CoCo', '一点点', '乐事', '奥利奥', '可口可乐']
@@ -547,161 +412,17 @@ const sugarCategorySet = new Set([0, 1, 2])
 const showSugarField = computed(() => sugarCategorySet.has(Number(addCategory.value || 0)))
 const detailNeedsOptions = computed(() => detailItem.value && sugarCategorySet.has(Number(detailItem.value.category || 0)))
 
-function cartItemKey(item) {
-  return `${cleanRecognizedText(item && item.id, 80)}:${cleanRecognizedText(item && item.sugar, 40)}`
-}
-
-function needSugar(item) {
-  return sugarCategorySet.has(Number(item.category || 0))
-}
-
-function selectSugar() {
-  return new Promise((resolve, reject) => {
-    uni.showActionSheet({
-      itemList: sugarOptions,
-      success: (res) => resolve(sugarOptions[res.tapIndex] || sugarOptions[0]),
-      fail: reject
-    })
-  })
-}
-
-async function addToCart(item) {
-  if (!canOrder.value) {
-    uni.showToast({ title: '管理员不需要下单', icon: 'none' })
-    return
-  }
-  const normalized = normalizeCartItem(item && typeof item === 'object' ? { ...item, count: 1 } : null)
-  if (!normalized) {
-    uni.showToast({ title: '这个商品信息不完整，请重新添加', icon: 'none' })
-    return
-  }
-
-  let sugar = normalized.sugar || ''
-  if (needSugar(normalized) && !sugar) {
-    try {
-      sugar = await selectSugar()
-    } catch (error) {
-      return
-    }
-  }
-
-  const nextItem = {
-    ...normalized,
-    sugar
-  }
-  const key = cartItemKey(nextItem)
-  const found = cart.value.find(cartItem => cartItemKey(cartItem) === key)
-  if (found) {
-    found.count = safeCount(found.count) + 1
-  } else {
-    cart.value.push({ ...nextItem, count: 1 })
-  }
-}
-
-function decrease(item) {
-  const found = cart.value.find(cartItem => cartItemKey(cartItem) === cartItemKey(item))
-  if (!found) return
-  found.count = safeCount(found.count) - 1
-  if (found.count <= 0) {
-    cart.value = cart.value.filter(cartItem => cartItemKey(cartItem) !== cartItemKey(item))
-  }
-}
-
-function clearCart() {
-  cart.value = []
-  showCartDetail.value = false
-}
-
-async function handleCheckout() {
-  if (!canOrder.value) {
-    uni.showToast({ title: '管理员不需要下单', icon: 'none' })
-    return
-  }
-  if (isCheckingOut.value) return
-  pruneCartItems()
-  if (!cart.value.length) return
-  isCheckingOut.value = true
-
-  const order = {
-    id: `order-${Date.now()}`,
-    items: cart.value
-      .map(item => normalizeCartItem(item))
-      .filter(Boolean)
-      .map(item => ({
-        id: item.id,
-        name: item.name,
-        icon: item.icon,
-        imageUrl: item.imageUrl || '',
-        brand: item.brand || '',
-        desc: item.desc || '',
-        note: item.note || '',
-        remark: item.remark || '',
-        category: item.category,
-        sugar: item.sugar || '',
-        price: Number(item.price || 0),
-        count: item.count
-      })),
-    totalPrice: 0,
-    totalCount: cartCount.value,
-    note: cleanOrderNote(orderNote.value),
-    doneNotifyTemplateId: ORDER_DONE_NOTIFY_TEMPLATE_ID,
-    status: 'pending',
-    createdAt: Date.now()
-  }
-
-  try {
-    const acceptedDoneNotify = await requestOrderDoneSubscribe()
-    if (!acceptedDoneNotify) {
-      uni.showToast({ title: '未开启完成通知，订单仍会提交', icon: 'none' })
-    }
-    await addOrder(order)
-    cart.value = []
-    orderNote.value = ''
-    showCartDetail.value = false
-    uni.showToast({ title: '下单成功', icon: 'success' })
-  } catch (error) {
-    uni.showToast({ title: getErrorMessage(error, '下单失败，请稍后重试'), icon: 'none' })
-  } finally {
-    isCheckingOut.value = false
-  }
-}
-
-async function requestOrderDoneSubscribe() {
-  if (
-    !ORDER_DONE_NOTIFY_TEMPLATE_ID ||
-    ORDER_DONE_NOTIFY_TEMPLATE_ID === 'YOUR_ORDER_DONE_NOTIFY_TEMPLATE_ID' ||
-    typeof wx === 'undefined' ||
-    !wx.requestSubscribeMessage
-  ) {
-    return
-  }
-
-  try {
-    const requestSubscribeMessage = uni.requestSubscribeMessage || wx.requestSubscribeMessage
-    return await withTimeout(new Promise((resolve, reject) => {
-      requestSubscribeMessage({
-        tmplIds: [ORDER_DONE_NOTIFY_TEMPLATE_ID],
-        success: (res) => resolve(res[ORDER_DONE_NOTIFY_TEMPLATE_ID] === 'accept'),
-        fail: reject
-      })
-    }), 8000, '订单完成通知授权超时')
-  } catch (error) {
-    console.error('request order done subscribe failed:', error)
-    return false
-  }
-}
-
 function openAddModal() {
   dismissInputs()
-  showCartDetail.value = false
+
   showDetailModal.value = false
   detailItem.value = null
   editingProductId.value = ''
-  addCategory.value = activeTab.value
+  resetCover()
+  addCategory.value = activeTab.value >= 0 ? activeTab.value : 5
   addName.value = ''
   addPrice.value = ''
   addDesc.value = ''
-  addImageUrl.value = ''
   addBrand.value = '自定义'
   customBrand.value = ''
   addDefaultSugar.value = sugarOptions[2]
@@ -711,6 +432,7 @@ function openAddModal() {
 }
 
 function closeAddModal() {
+  if (isSavingGoods.value || cutting.value) return
   dismissInputs()
   recognitionTaskId.value += 1
   showAddModal.value = false
@@ -736,7 +458,8 @@ function openEditModal(item) {
   addPrice.value = String(item.price)
   addDesc.value = item.desc
   addIcon.value = item.icon
-  addImageUrl.value = item.imageUrl || ''
+  resetCover(item.imageUrl)
+  recognitionText.value = ''
   setBrandForEdit(item.brand || '')
   addDefaultSugar.value = item.defaultSugar || sugarOptions[2]
   showAddModal.value = true
@@ -759,72 +482,101 @@ function resolveBrand() {
   return cleanRecognizedText(customBrand.value, 16) || '自定义'
 }
 
-function chooseProductImage() {
-  uni.chooseImage({
-    count: 1,
-    sizeType: ['compressed'],
-    sourceType: ['album', 'camera'],
-    success: (res) => {
-      addImageUrl.value = res.tempFilePaths[0] || ''
-    }
-  })
+function resetCover(url = '') {
+  originalPhoto.value = url.includes('/product-images/') ? url : ''
+  cutoutPhoto.value = url.includes('/smart-covers/') ? url : ''
+  addImageUrl.value = url
 }
 
-function chooseAndRecognizeProduct() {
-  if (isRecognizing.value) return
-
-  uni.showActionSheet({
-    itemList: ['拍照识别', '从相册识别'],
-    success: (action) => {
-      const sourceType = action.tapIndex === 0 ? ['camera'] : ['album']
-      chooseImageForRecognition(sourceType)
-    }
-  })
+async function chooseProductImage() {
+  if (busy.value) return
+  const task = recognitionTaskId.value
+  const [path] = await choosePhotos()
+  if (!path || !showAddModal.value || task !== recognitionTaskId.value) return
+  resetCover()
+  originalPhoto.value = path
+  addImageUrl.value = path
 }
 
-function chooseAndRecognizeAny() {
-  if (isBatchRecognizing.value || isRecognizing.value) return
-
-  uni.chooseImage({
-    count: 9,
-    sizeType: ['compressed'],
-    sourceType: ['album', 'camera'],
-    success: async (res) => {
-      const filePaths = res.tempFilePaths || []
-      if (!filePaths.length) return
-      if (filePaths.length === 1) {
-        await recognizeSingleFile(filePaths[0])
-        return
-      }
-
-      const taskId = recognitionTaskId.value + 1
-      recognitionTaskId.value = taskId
-      isBatchRecognizing.value = true
-      recognitionText.value = ''
-      uni.showLoading({ title: '批量识别中' })
-
-      try {
-        const fileIDs = []
-        for (const filePath of filePaths) {
-          fileIDs.push(await withTimeout(uploadProductImage(filePath), 20000, '图片上传超时，请重试'))
-        }
-        const products = await withTimeout(recognizeMenuImagesInChunks(fileIDs, 3), 60000, '批量识别超时，请减少图片数量')
-        if (taskId !== recognitionTaskId.value || !showAddModal.value) return
-        await confirmAndSaveRecognizedProducts(products)
-      } catch (error) {
-        uni.showToast({ title: getErrorMessage(error, '批量识别失败'), icon: 'none' })
-      } finally {
-        if (taskId === recognitionTaskId.value) {
-          isBatchRecognizing.value = false
-        }
-        uni.hideLoading()
-      }
+async function selectCover(mode) {
+  if (busy.value) return
+  if (mode === 'auto') {
+    addImageUrl.value = ''
+    return
+  }
+  if (mode === 'cutout' && cutoutPhoto.value) {
+    addImageUrl.value = cutoutPhoto.value
+    return
+  }
+  if (!originalPhoto.value) await chooseProductImage()
+  if (!originalPhoto.value || busy.value || !showAddModal.value) return
+  if (mode === 'original') {
+    addImageUrl.value = originalPhoto.value
+    return
+  }
+  const task = recognitionTaskId.value
+  cutting.value = true
+  uni.showLoading({ title: '正在抠图', mask: true })
+  try {
+    const fileID = await uploadOriginal(originalPhoto.value)
+    if (task !== recognitionTaskId.value) return
+    if (addImageUrl.value === originalPhoto.value) addImageUrl.value = fileID
+    originalPhoto.value = fileID
+    const result = await withTimeout(createSmartCover(fileID), 45000, '抠图超时，请重试')
+    if (task !== recognitionTaskId.value) return
+    const cover = normalizeCoverUrl(result?.fileID)
+    if (!cover.includes('/smart-covers/')) throw new Error('未能提取主体')
+    cutoutPhoto.value = cover
+    addImageUrl.value = cover
+  } catch (error) {
+    if (task === recognitionTaskId.value) {
+      uni.showModal({ title: '抠图失败', content: '建议换用背景简单的照片，也可以继续使用原图或推荐贴纸。', showCancel: false })
     }
-  })
+  } finally {
+    if (task === recognitionTaskId.value) {
+      cutting.value = false
+      uni.hideLoading()
+    }
+  }
 }
 
-function chooseAndRecognizeMenuImages() {
-  chooseAndRecognizeAny()
+async function chooseAndRecognizeAny(menu) {
+  if (busy.value) return
+  const task = recognitionTaskId.value
+  const filePaths = await choosePhotos(null, menu ? 9 : 1)
+  if (!filePaths.length || !showAddModal.value || task !== recognitionTaskId.value) return
+  if (!menu) {
+    await recognizeSingleFile(filePaths[0])
+    return
+  }
+
+  const taskId = recognitionTaskId.value + 1
+  recognitionTaskId.value = taskId
+  isBatchRecognizing.value = true
+  recognitionText.value = ''
+  uni.showLoading({ title: '批量识别中', mask: true })
+
+  try {
+    const fileIDs = []
+    for (let i = 0; i < filePaths.length; i += 3) {
+      const batch = filePaths.slice(i, i + 3)
+      fileIDs.push(...await Promise.all(batch.map(path =>
+        withTimeout(uploadProductImage(path), 20000, '图片上传超时，请重试')
+      )))
+      if (taskId !== recognitionTaskId.value || !showAddModal.value) return
+    }
+    const products = await withTimeout(recognizeMenuImagesInChunks(fileIDs, 3), 60000, '批量识别超时，请减少图片数量')
+    if (taskId !== recognitionTaskId.value || !showAddModal.value) return
+    uni.hideLoading()
+    await confirmAndSaveRecognizedProducts(products)
+  } catch (error) {
+    uni.showToast({ title: getErrorMessage(error, '批量识别失败'), icon: 'none' })
+  } finally {
+    if (taskId === recognitionTaskId.value) {
+      isBatchRecognizing.value = false
+      uni.hideLoading()
+    }
+  }
 }
 
 async function recognizeSingleFile(filePath) {
@@ -832,10 +584,16 @@ async function recognizeSingleFile(filePath) {
   recognitionTaskId.value = taskId
   recognitionText.value = ''
   isRecognizing.value = true
-  uni.showLoading({ title: '识别商品' })
+  if (!addImageUrl.value) {
+    originalPhoto.value = filePath
+    cutoutPhoto.value = ''
+  }
+  uni.showLoading({ title: '识别物品', mask: true })
 
   try {
     const cloudFileID = await withTimeout(uploadProductImage(filePath), 20000, '图片上传超时，请重试')
+    if (taskId !== recognitionTaskId.value) return
+    if (originalPhoto.value === filePath) originalPhoto.value = cloudFileID
     const result = await withTimeout(recognizeProductImage(cloudFileID), 45000, '识别超时，请换一张更清晰的图')
     if (taskId !== recognitionTaskId.value || !showAddModal.value) return
     const applied = applyRecognizedProduct(result)
@@ -843,25 +601,26 @@ async function recognizeSingleFile(filePath) {
       uni.showToast({ title: '已自动填写', icon: 'success' })
     } else {
       recognitionText.value = ''
-      uni.showToast({ title: '没识别到商品，请换图或手动填写', icon: 'none' })
+      uni.showToast({ title: '没识别到物品，请换图或手动填写', icon: 'none' })
     }
   } catch (error) {
     uni.showToast({ title: getErrorMessage(error, '识别失败，请手动填写'), icon: 'none' })
   } finally {
     if (taskId === recognitionTaskId.value) {
       isRecognizing.value = false
+      uni.hideLoading()
     }
-    uni.hideLoading()
   }
 }
 
 function withTimeout(promise, duration, message) {
+  let timer
   return Promise.race([
     promise,
     new Promise((resolve, reject) => {
-      setTimeout(() => reject(new Error(message)), duration)
+      timer = setTimeout(() => reject(new Error(message)), duration)
     })
-  ])
+  ]).finally(() => clearTimeout(timer))
 }
 
 async function recognizeMenuImagesInChunks(fileIDs = [], chunkSize = 3) {
@@ -869,10 +628,7 @@ async function recognizeMenuImagesInChunks(fileIDs = [], chunkSize = 3) {
   for (let index = 0; index < fileIDs.length; index += chunkSize) {
     const chunk = fileIDs.slice(index, index + chunkSize)
     const products = await recognizeMenuImages(chunk)
-    allProducts.push(...products.map(product => ({
-      ...product,
-      imageUrl: product.imageUrl || ''
-    })))
+    allProducts.push(...products)
   }
   return dedupeRecognizedProducts(allProducts)
 }
@@ -897,13 +653,13 @@ function confirmAndSaveRecognizedProducts(products = []) {
     .filter(item => item.name)
 
   if (!normalized.length) {
-    uni.showToast({ title: '未识别到可添加商品', icon: 'none' })
+    uni.showToast({ title: '未识别到可添加物品', icon: 'none' })
     return Promise.resolve()
   }
 
   return new Promise((resolve) => {
     uni.showModal({
-      title: '批量添加商品',
+      title: '批量添加物品',
       content: `识别到 ${products.length} 个，${normalized.length} 个可直接添加。是否确认入库？`,
       confirmText: '添加',
       success: async (res) => {
@@ -912,30 +668,23 @@ function confirmAndSaveRecognizedProducts(products = []) {
           return
         }
 
-        uni.showLoading({ title: '正在添加' })
-        let successCount = 0
-        for (const product of normalized) {
-          try {
-            const saved = await addProduct({
-              ...product,
-              id: `goods-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-              createdAt: Date.now()
-            })
-            const normalizedSaved = normalizeProductList([saved])[0]
-            menuItems.value = [normalizedSaved || saved, ...menuItems.value.filter(item => item.id !== saved.id)]
-            successCount += 1
-          } catch (error) {
-          }
-        }
-        uni.hideLoading()
-        if (successCount > 0) {
-          activeTab.value = Number(normalized[0].category || 0)
+        uni.showLoading({ title: '正在添加', mask: true })
+        try {
+          const rows = normalized.map(product => ({
+            ...product, id: `goods-${Date.now()}-${Math.random().toString(36).slice(2)}`
+          }))
+          const saved = await addProducts(rows)
+          menuItems.value = normalizeProductList([...saved.slice().reverse(), ...menuItems.value])
+          activeTab.value = saved[0].category
           showAddModal.value = false
-          uni.showToast({ title: `已添加 ${successCount} 个`, icon: 'success' })
-        } else {
-          uni.showToast({ title: '添加失败，请重试', icon: 'none' })
+          const partial = saved.length !== rows.length
+          uni.showToast({ title: partial ? `已添加 ${saved.length}/${rows.length} 个` : `已添加 ${saved.length} 个`, icon: partial ? 'none' : 'success' })
+        } catch (error) {
+          uni.showToast({ title: getErrorMessage(error, '添加失败，请重试'), icon: 'none' })
+        } finally {
+          uni.hideLoading()
+          resolve()
         }
-        resolve()
       },
       fail: () => resolve()
     })
@@ -953,26 +702,13 @@ function normalizeBatchProduct(item = {}) {
   return {
     category,
     icon: cleanRecognizedText(item.icon, 1) || icons[category] || '其',
-    imageUrl: normalizeCoverUrl(item.imageUrl),
+    imageUrl: '',
     brand: cleanRecognizedText(item.brand, 16) || '自定义',
     defaultSugar: sugarCategorySet.has(category) ? cleanRecognizedText(item.defaultSugar, 8) : '',
     name: cleanRecognizedText(item.name, 16),
     price: Number(item.price || 0) > 0 ? Number(item.price) : 1,
     desc: desc.slice(0, 28) || '暂无描述'
   }
-}
-
-function chooseImageForRecognition(sourceType) {
-  uni.chooseImage({
-    count: 1,
-    sizeType: ['compressed'],
-    sourceType,
-    success: async (res) => {
-      const filePath = res.tempFilePaths[0] || ''
-      if (!filePath) return
-      await recognizeSingleFile(filePath)
-    }
-  })
 }
 
 function clampCategory(category) {
@@ -1020,9 +756,8 @@ function cleanRecognizedText(value, maxLength = 28) {
 }
 
 function normalizeCoverUrl(value) {
-  const text = cleanRecognizedText(value, 300)
-  if (!text) return ''
-  return text.includes('smart-covers/') ? text : ''
+  const text = String(value || '').trim()
+  return /^(cloud|https):\/\/[^/]+\/(smart-covers|product-images)\//.test(text) ? text : ''
 }
 
 function isMachineToken(text) {
@@ -1032,26 +767,16 @@ function isMachineToken(text) {
     /^[a-z]{1,3}_[a-z0-9]{1,8}$/i.test(value)
 }
 
-function cleanOrderNote(value) {
-  const text = cleanRecognizedText(value, 32)
-  if (!text) return ''
-  if (/^[a-z]\d{1,3}_[a-z0-9]{1,8}$/i.test(text)) return ''
-  if (/^[a-f0-9]{6,}$/i.test(text)) return ''
-  return text
-}
-
 function applyRecognizedProduct(result = {}) {
+  const name = cleanRecognizedText(result.name, 16)
+  if (!name) return false
   addCategory.value = clampCategory(result.category)
   activeTab.value = addCategory.value
   addIcon.value = cleanRecognizedText(result.icon, 1) || icons[addCategory.value] || '其'
 
-  const name = cleanRecognizedText(result.name, 16)
-  if (!name) return false
-  addName.value = name.slice(0, 16)
+  addName.value = name
 
   addPrice.value = Number(result.price || 0) > 0 ? String(result.price) : '1'
-  const imageUrl = normalizeCoverUrl(result.imageUrl)
-  if (imageUrl) addImageUrl.value = imageUrl
 
   const desc = cleanRecognizedText(result.desc, 28) ||
     [result.flavor, result.defaultSugar, result.toppings, result.size]
@@ -1070,13 +795,8 @@ function applyRecognizedProduct(result = {}) {
   const specs = [result.brand, result.flavor, result.defaultSugar, result.toppings, result.size]
     .map(item => cleanRecognizedText(item, 16))
     .filter(Boolean)
-  recognitionText.value = specs.length ? specs.join(' · ') : '已根据图片填入商品信息，请确认后保存。'
+  recognitionText.value = specs.length ? specs.join(' · ') : '已根据图片填入物品信息，请确认后保存。'
   return true
-}
-
-function cycleIcon() {
-  const index = icons.indexOf(addIcon.value)
-  addIcon.value = icons[(index + 1) % icons.length]
 }
 
 function selectAddCategory(index) {
@@ -1087,20 +807,21 @@ function selectAddCategory(index) {
 }
 
 async function saveGoods() {
+  if (busy.value) return
+
   const name = cleanRecognizedText(addName.value, 16)
   const price = Number(addPrice.value) || 1
 
   if (!name) {
-    uni.showToast({ title: '请输入商品名称', icon: 'none' })
+    uni.showToast({ title: '请输入物品名称', icon: 'none' })
     return
   }
 
+  isSavingGoods.value = true
   try {
-    const imageUrl = await resolveSmartCoverForSave(addImageUrl.value)
-    if (addImageUrl.value && !imageUrl) {
-      uni.showToast({ title: '封面抠图失败，请换张图重试', icon: 'none' })
-      return
-    }
+    const imageUrl = await uploadOriginal(addImageUrl.value)
+    if (imageUrl && addImageUrl.value === originalPhoto.value) originalPhoto.value = imageUrl
+    addImageUrl.value = imageUrl
     const payload = {
       id: editingProductId.value || `goods-${Date.now()}`,
       category: addCategory.value,
@@ -1121,38 +842,29 @@ async function saveGoods() {
     menuItems.value = editingProductId.value
       ? menuItems.value.map(item => item.id === product.id ? (normalizedProduct || product) : item)
       : [normalizedProduct || product, ...menuItems.value.filter(item => item.id !== product.id)]
-    cart.value = cart.value.map(item => item.id === product.id ? { ...(normalizedProduct || product), sugar: item.sugar, count: item.count } : item)
+
     activeTab.value = Number(product.category || 0)
     showAddModal.value = false
     editingProductId.value = ''
     addImageUrl.value = ''
     uni.showToast({ title: '保存成功', icon: 'success' })
   } catch (error) {
-    uni.hideLoading()
     uni.showToast({ title: getErrorMessage(error, '保存失败，请稍后重试'), icon: 'none' })
+  } finally {
+    isSavingGoods.value = false
   }
 }
 
-async function resolveSmartCoverForSave(value) {
-  const source = String(value || '').trim()
-  if (!source) return ''
-
-  const existingCover = normalizeCoverUrl(source)
-  if (existingCover) return existingCover
-
-  uni.showLoading({ title: '生成封面' })
-  try {
-    const fileID = source.startsWith('cloud://') ? source : await uploadProductImage(source)
-    const result = await createSmartCover(fileID)
-    return normalizeCoverUrl(result && result.fileID)
-  } finally {
-    uni.hideLoading()
-  }
+async function uploadOriginal(source) {
+  if (!source || normalizeCoverUrl(source)) return source
+  const fileID = await withTimeout(uploadProductImage(source), 20000, '图片上传超时，请重试')
+  if (!normalizeCoverUrl(fileID)) throw new Error('图片上传失败，请重试')
+  return fileID
 }
 
 function removeGoods(item) {
   uni.showModal({
-    title: '删除商品',
+    title: '删除物品',
     content: `确定删除「${item.name}」吗？`,
     confirmText: '删除',
     confirmColor: '#d95745',
@@ -1161,7 +873,7 @@ function removeGoods(item) {
       try {
         await deleteProduct(item.id)
         menuItems.value = menuItems.value.filter(product => product.id !== item.id)
-        cart.value = cart.value.filter(product => product.id !== item.id)
+
         uni.showToast({ title: '已删除', icon: 'none' })
       } catch (error) {
         uni.showToast({ title: getErrorMessage(error, '删除失败，请稍后重试'), icon: 'none' })
@@ -1170,17 +882,11 @@ function removeGoods(item) {
   })
 }
 
-function handleProductTap(event) {
-  const productId = cleanRecognizedText(event?.currentTarget?.dataset?.id, 80)
-  const item = menuItems.value.find(product => cleanRecognizedText(product.id, 80) === productId)
-  showDetail(item)
-}
-
 function showDetail(item) {
   if (!item) return
   dismissInputs()
   showAddModal.value = false
-  showCartDetail.value = false
+
   detailModalReady.value = false
   const productId = cleanRecognizedText(item && item.id, 80)
   flippingProductId.value = productId
@@ -1198,20 +904,40 @@ function showDetail(item) {
   }, 260)
 }
 
-async function addDetailToCart() {
-  if (!canOrder.value) return
-  if (!detailItem.value) return
+function detailSpecs() {
   const topping = detailTopping.value === '自定义'
     ? cleanRecognizedText(detailCustomTopping.value, 12)
     : detailTopping.value
-  const specs = detailNeedsOptions.value
+  return detailNeedsOptions.value
     ? [detailSugar.value, detailSize.value, topping === '无小料' ? '' : topping].filter(Boolean)
     : []
-  await addToCart({
-    ...detailItem.value,
-    sugar: specs.join(' · ')
-  })
-  closeDetail()
+}
+
+async function addDetailToShoppingList(kind) {
+  if (!detailItem.value || isAddingToList.value) return
+  const product = detailItem.value
+  const description = product.desc === '暂无描述' ? '' : product.desc
+  const item = {
+    name: product.name, kind,
+    brand: product.brand === '自定义' ? '' : product.brand,
+    note: [...new Set([...detailSpecs(), description].filter(Boolean))].join('、'),
+    store: detailNeedsOptions.value ? '饮品店' : ''
+  }
+  const key = JSON.stringify(item)
+  if (pendingHouseholdItem?.key !== key) {
+    pendingHouseholdItem = { key, id: `menu-${Date.now()}-${Math.random().toString(36).slice(2)}` }
+  }
+  isAddingToList.value = true
+  try {
+    await personalList('add',{item,itemId:pendingHouseholdItem.id})
+    pendingHouseholdItem=null
+    closeDetail()
+    uni.showToast({title:'已加入私人清单',icon:'success'})
+  } catch(error) {
+    uni.showToast({title:getErrorMessage(error,'添加失败'),icon:'none'})
+  } finally {
+    isAddingToList.value = false
+  }
 }
 
 function editDetailProduct() {
@@ -1231,42 +957,40 @@ function deleteDetailProduct() {
 function closeDetail(immediate = false) {
   dismissInputs()
   detailModalReady.value = false
-  if (immediate) {
+  const clear = () => {
     showDetailModal.value = false
     detailItem.value = null
     detailSugar.value = ''
     detailSize.value = ''
     detailTopping.value = '无小料'
     detailCustomTopping.value = ''
-    return
   }
-  setTimeout(() => {
-    showDetailModal.value = false
-    detailItem.value = null
-    detailSugar.value = ''
-    detailSize.value = ''
-    detailTopping.value = '无小料'
-    detailCustomTopping.value = ''
-  }, 180)
+  if (immediate) clear()
+  else setTimeout(clear, 180)
 }
 
 function resetRuntimeState() {
+  recognitionTaskId.value += 1
+  cutting.value = false
+  resetCover()
+  failedImages.value = {}
+  showAlbum.value = false
+  pendingHouseholdItem = null
   search.value = ''
-  activeTab.value = 0
-  showCartDetail.value = false
+  activeTab.value = -1
+
   showAddModal.value = false
   showDetailModal.value = false
   detailModalReady.value = false
   flippingProductId.value = ''
-  cart.value = []
+
   detailItem.value = null
   detailSugar.value = ''
   detailSize.value = ''
   detailTopping.value = '无小料'
   detailCustomTopping.value = ''
-  orderNote.value = ''
+
   editingProductId.value = ''
-  addImageUrl.value = ''
   addBrand.value = '自定义'
   customBrand.value = ''
   addDefaultSugar.value = sugarOptions[2]
@@ -1291,6 +1015,7 @@ page {
 </style>
 
 <style scoped>
+.destination{display:flex;gap:12rpx}.destination .detail-shopping-btn{flex:1;font-size:24rpx;padding:0;margin:18rpx 0}
 .page {
   min-height: 100vh;
   padding: 0 0 calc(210rpx + env(safe-area-inset-bottom));
@@ -1299,9 +1024,7 @@ page {
   overflow: visible;
 }
 
-.page.manager {
-  padding-bottom: calc(180rpx + env(safe-area-inset-bottom));
-}
+
 
 .top-bar {
   padding: 124rpx 32rpx 40rpx;
@@ -1434,129 +1157,56 @@ page {
 
 .product-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 18rpx;
   padding-bottom: 34rpx;
 }
 
-.page.manager .product-grid {
-  padding-bottom: 34rpx;
-}
-
+.product-card.flipping { opacity:.92; }
 .product-card {
-  height: 292rpx;
-  perspective: 1200rpx;
-  background: transparent;
-  border: 0;
-  box-shadow: none;
-  overflow: visible;
-  position: relative;
-  z-index: 1;
-}
-
-.product-flip {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  transform-style: flat;
-  transition: opacity 0.18s ease;
-  pointer-events: none;
-}
-
-.product-card.flipping .product-flip {
-  opacity: 0.92;
-}
-
-.product-face {
-  position: relative;
-  width: 100%;
-  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  height: 306rpx;
+  transition: opacity .18s;
   border-radius: 28rpx;
-  backface-visibility: hidden;
-  -webkit-backface-visibility: hidden;
   box-sizing: border-box;
-  overflow: visible;
-}
-
-.product-front {
   padding: 12rpx 12rpx 14rpx;
   background: rgba(255, 253, 246, 0.92);
   border: 1px solid rgba(176, 136, 78, 0.12);
   box-shadow: 0 12rpx 26rpx rgba(87, 69, 42, 0.08);
 }
 
-.stamp-ring {
+.display-stage {
   position: relative;
-  height: 212rpx;
-  border-radius: 48% 42% 52% 45% / 43% 54% 44% 51%;
-  border: 6rpx solid #B98746;
-  background: rgba(255, 253, 245, 0.58);
+  height: 226rpx;
+  margin-bottom: 10rpx;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-sizing: border-box;
-  margin-bottom: 10rpx;
-  overflow: visible;
+  background: radial-gradient(ellipse at 50% 84%, #f6e5cc 0%, transparent 62%);
+  border-radius: 26rpx;
 }
 
-.stamp-ring::after {
+.display-stage::before {
   content: "";
   position: absolute;
-  inset: 14rpx 16rpx 12rpx 20rpx;
-  border-radius: 44% 53% 46% 51% / 52% 42% 55% 45%;
-  border: 2rpx solid rgba(185, 135, 70, 0.16);
-  pointer-events: none;
+  bottom: 12rpx;
+  width: 64%;
+  height: 30rpx;
+  border-radius: 50%;
+  border: 2rpx solid #ebd5b6;
+  background: #fff7e8;
+  box-shadow: 0 6rpx 0 #f1dfc6;
 }
 
-.stamp-mark {
-  position: absolute;
-  left: 22rpx;
-  right: 22rpx;
-  top: 36rpx;
-  z-index: 0;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  color: rgba(120, 86, 48, 0.54);
-  pointer-events: none;
-}
-
-.stamp-mark text {
-  font-size: 20rpx;
-  font-weight: 900;
-  line-height: 1.2;
-}
-
-.stamp-mark text:last-child {
-  display: none;
-}
-
-.product-cutout {
+.display-stage .product-image {
   position: relative;
-  z-index: 1;
-  width: 78%;
-  height: 84%;
+  width: 90%;
+  height: 94%;
   border-radius: 22rpx;
-  background: transparent;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  overflow: hidden;
 }
 
-.product-icon {
-  width: 112rpx;
-  height: 112rpx;
-  border-radius: 34rpx;
-  background: rgba(255, 244, 203, 0.88);
-  color: #1D1D1F;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 42rpx;
-  font-weight: 900;
-}
+.like { margin: 10rpx auto; padding: 8rpx 20rpx; color: #a95036; background: #fff0df; border-radius: 24rpx; font-size: 24rpx; width: fit-content; }
 
 .product-image {
   width: 100%;
@@ -1566,63 +1216,16 @@ page {
 }
 
 .product-name {
+  max-width: 100%;
   display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 26rpx;
   font-weight: 900;
   color: #1D1D1F;
   line-height: 1.35;
   text-align: center;
-}
-
-.card-manage-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12rpx;
-  margin-top: 14rpx;
-}
-
-.card-edit-btn,
-.card-delete-btn {
-  height: 54rpx;
-  border-radius: 18rpx;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 23rpx;
-  font-weight: 900;
-}
-
-.card-edit-btn {
-  background: rgba(242, 242, 247, 0.90);
-  color: #6E6E73;
-}
-
-.card-delete-btn {
-  background: rgba(217, 87, 69, 0.12);
-  color: #d95745;
-}
-
-.product-brand {
-  display: inline-block;
-  max-width: 100%;
-  height: 36rpx;
-  line-height: 36rpx;
-  padding: 0 14rpx;
-  border-radius: 14rpx;
-  background: rgba(255, 179, 64, 0.16);
-  color: #A85F00;
-  font-size: 20rpx;
-  font-weight: 900;
-  margin-bottom: 10rpx;
-}
-
-.product-desc {
-  display: block;
-  height: 60rpx;
-  font-size: 22rpx;
-  color: #6E6E73;
-  line-height: 1.62;
-  overflow: hidden;
 }
 
 .empty-state {
@@ -1694,123 +1297,10 @@ page {
   box-shadow: 0 16rpx 34rpx rgba(255, 159, 10, 0.30);
 }
 
-.page.manager .floating-add {
+.floating-add {
   bottom: calc(150rpx + env(safe-area-inset-bottom));
 }
 
-.cart-bar,
-.empty-cart {
-  position: fixed;
-  left: 24rpx;
-  right: 24rpx;
-  bottom: calc(136rpx + env(safe-area-inset-bottom));
-  min-height: 98rpx;
-  border-radius: 34rpx;
-  z-index: 850;
-  box-shadow: 0 18rpx 42rpx rgba(60, 60, 67, 0.22);
-}
-
-.cart-bar {
-  background: rgba(29, 29, 31, 0.92);
-  backdrop-filter: blur(24rpx);
-  padding: 14rpx 16rpx 14rpx 22rpx;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  box-sizing: border-box;
-}
-
-.cart-left {
-  display: flex;
-  align-items: center;
-  gap: 18rpx;
-  flex: 1;
-}
-
-.cart-icon-wrap {
-  position: relative;
-  width: 62rpx;
-  height: 62rpx;
-  border-radius: 20rpx;
-  background: rgba(255, 255, 255, 0.14);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.cart-icon {
-  color: #fff;
-  font-size: 24rpx;
-  font-weight: 900;
-}
-
-.cart-badge {
-  position: absolute;
-  top: -10rpx;
-  right: -12rpx;
-  min-width: 32rpx;
-  height: 32rpx;
-  border-radius: 18rpx;
-  background: #D7E58D;
-  color: #1D1D1F;
-  font-size: 20rpx;
-  font-weight: 900;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 6rpx;
-}
-
-.cart-total {
-  display: flex;
-  flex-direction: column;
-}
-
-.total-price {
-  font-size: 34rpx;
-  font-weight: 900;
-  color: #fff;
-}
-
-.total-label {
-  font-size: 21rpx;
-  color: rgba(255, 255, 255, 0.56);
-}
-
-.checkout-btn {
-  width: 150rpx;
-  height: 70rpx;
-  border-radius: 22rpx;
-  background: #FFB340;
-  color: #1D1D1F;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 28rpx;
-  font-weight: 900;
-}
-
-.checkout-btn.disabled {
-  opacity: 0.68;
-}
-
-.empty-cart {
-  background: rgba(255, 255, 255, 0.86);
-  backdrop-filter: blur(24rpx);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 14rpx;
-  color: #8E8E93;
-  border: 1px solid rgba(60, 60, 67, 0.10);
-}
-
-.empty-text {
-  font-size: 25rpx;
-  font-weight: 900;
-}
-
-.cart-detail-overlay,
 .add-overlay,
 .detail-overlay {
   position: fixed;
@@ -1821,18 +1311,13 @@ page {
   transition: opacity 0.25s;
 }
 
-.cart-detail-overlay.show,
 .add-overlay.show,
 .detail-overlay.show {
   opacity: 1;
   pointer-events: all;
 }
 
-.cart-detail-overlay {
-  z-index: 950;
-}
 
-.cart-detail,
 .add-modal {
   position: absolute;
   left: 0;
@@ -1844,11 +1329,7 @@ page {
   box-sizing: border-box;
 }
 
-.cart-detail {
-  max-height: 66vh;
-}
 
-.cart-detail-header,
 .add-modal-header {
   display: flex;
   align-items: flex-start;
@@ -1856,43 +1337,6 @@ page {
   margin-bottom: 26rpx;
 }
 
-.add-header-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 10rpx;
-  flex-shrink: 0;
-  max-width: 330rpx;
-  flex-wrap: wrap;
-}
-
-.scan-btn {
-  min-width: 76rpx;
-  height: 48rpx;
-  padding: 0 16rpx;
-  border-radius: 16rpx;
-  background: rgba(255, 179, 64, 0.20);
-  color: #A85F00;
-  border: 1px solid rgba(255, 159, 10, 0.24);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 23rpx;
-  font-weight: 900;
-  box-sizing: border-box;
-}
-
-.scan-btn.loading {
-  opacity: 0.72;
-}
-
-.scan-btn.cover {
-  background: rgba(215, 229, 141, 0.34);
-  color: #617000;
-  border-color: rgba(138, 157, 18, 0.18);
-}
-
-.cart-detail-title,
 .add-modal-title {
   display: block;
   font-size: 34rpx;
@@ -1901,7 +1345,6 @@ page {
   line-height: 1.35;
 }
 
-.cart-detail-sub,
 .add-modal-sub {
   display: block;
   margin-top: 10rpx;
@@ -1913,136 +1356,6 @@ page {
   font-size: 25rpx;
   font-weight: 900;
   color: #d95745;
-}
-
-.cart-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 18rpx;
-}
-
-.cart-close-btn {
-  width: 52rpx;
-  height: 52rpx;
-  border-radius: 50%;
-  background: #F2F2F7;
-  color: #6E6E73;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 34rpx;
-  font-weight: 900;
-  line-height: 1;
-}
-
-.cart-items {
-  max-height: 50vh;
-}
-
-.note-field {
-  margin-top: 24rpx;
-  padding-top: 22rpx;
-  border-top: 1px solid #eff2ea;
-}
-
-.note-label {
-  display: block;
-  margin-bottom: 14rpx;
-  line-height: 1.45;
-  font-size: 25rpx;
-  font-weight: 900;
-  color: #6E6E73;
-}
-
-.note-input {
-  height: 78rpx;
-  border-radius: 20rpx;
-  background: rgba(242, 242, 247, 0.86);
-  border: 2rpx solid transparent;
-  padding: 0 22rpx;
-  box-sizing: border-box;
-  font-size: 26rpx;
-  color: #1D1D1F;
-}
-
-.cart-item {
-  display: flex;
-  align-items: center;
-  gap: 18rpx;
-  padding: 18rpx 0;
-  border-bottom: 1px solid #eff2ea;
-}
-
-.cart-item-icon {
-  width: 56rpx;
-  height: 56rpx;
-  border-radius: 18rpx;
-  background: #FFF4CB;
-  color: #1D1D1F;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 25rpx;
-  font-weight: 900;
-}
-
-.cart-item-image {
-  width: 56rpx;
-  height: 56rpx;
-  border-radius: 18rpx;
-  display: block;
-  flex-shrink: 0;
-}
-
-.cart-item-info {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 6rpx;
-}
-
-.cart-item-name {
-  font-size: 27rpx;
-  font-weight: 900;
-  color: #1D1D1F;
-}
-
-.cart-item-price {
-  font-size: 23rpx;
-  font-weight: 800;
-  color: #A85F00;
-}
-
-.cart-item-qty {
-  display: flex;
-  align-items: center;
-  gap: 14rpx;
-}
-
-.qty-btn {
-  width: 48rpx;
-  height: 48rpx;
-  border-radius: 16rpx;
-  background: rgba(242, 242, 247, 0.90);
-  color: #6E6E73;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 30rpx;
-  font-weight: 900;
-}
-
-.qty-btn.plus {
-  background: #D7E58D;
-  color: #1D1D1F;
-}
-
-.qty-num {
-  min-width: 34rpx;
-  text-align: center;
-  font-size: 28rpx;
-  font-weight: 900;
-  color: #1D1D1F;
 }
 
 .add-overlay {
@@ -2175,10 +1488,6 @@ page {
   gap: 12rpx;
 }
 
-.half {
-  flex: 1;
-}
-
 .add-label {
   font-size: 25rpx;
   font-weight: 900;
@@ -2186,78 +1495,47 @@ page {
   line-height: 1.45;
 }
 
-.add-input,
-.icon-picker {
+.add-input {
   height: 82rpx;
   border-radius: 20rpx;
   background: rgba(242, 242, 247, 0.86);
   border: 2rpx solid transparent;
   box-sizing: border-box;
-}
-
-.add-input {
   padding: 0 22rpx;
   font-size: 28rpx;
   color: #1D1D1F;
 }
 
-.icon-picker {
+.cover-panel, .cover-heading, .cover-options, .scan-row {
   display: flex;
   align-items: center;
-  justify-content: center;
-  font-size: 32rpx;
-  font-weight: 900;
-  color: #1D1D1F;
+  justify-content: space-between;
 }
-
-.icon-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12rpx;
+.cover-panel {
+  background: linear-gradient(115deg, #fff0d4, #fffbf3);
+  border: 1px solid #f4e4cb;
+  padding: 14rpx 24rpx 14rpx 12rpx;
+  border-radius: 28rpx;
+  gap: 20rpx;
 }
-
-.cover-chip {
-  min-height: 72rpx;
-  padding: 10rpx 16rpx;
-  border-radius: 20rpx;
-  background: rgba(242, 242, 247, 0.86);
-  display: flex;
-  align-items: center;
-  gap: 14rpx;
-  box-sizing: border-box;
-}
-
-.cover-chip-image {
-  width: 52rpx;
-  height: 52rpx;
-  border-radius: 16rpx;
-  display: block;
-}
-
-.cover-chip-text {
+.cover-preview { width: 155rpx; height: 155rpx; overflow: hidden; border-radius: 22rpx; }
+.cover-tools { flex: 1; }
+.cover-heading { font-size: 28rpx; color: #49321d; font-weight: 700; margin-bottom: 14rpx; }
+.photo-link { padding: 6rpx; color: #955208; font-size: 25rpx; }
+.cover-options { background: #f3e9da; border-radius: 20rpx; padding: 5rpx; }
+.cover-options text, .scan-row view {
+  flex: 1;
+  text-align: center;
+  line-height: 62rpx;
   font-size: 24rpx;
-  font-weight: 900;
-  color: #6E6E73;
+  color: #735535;
+  font-weight: 600;
 }
-
-.icon-option {
-  width: 58rpx;
-  height: 58rpx;
-  border-radius: 18rpx;
-  background: rgba(242, 242, 247, 0.86);
-  border: 2rpx solid transparent;
-  color: #1D1D1F;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 24rpx;
-  font-weight: 900;
-}
-
-.icon-option.selected {
-  background: rgba(255, 179, 64, 0.18);
-  border-color: rgba(255, 159, 10, 0.24);
-}
+.cover-options text:first-child { flex: 1.4; }
+.cover-options .picked { background: white; border-radius: 16rpx; color: #39270f; box-shadow: 0 3rpx 7rpx #ad804526; }
+.scan-row { gap: 16rpx; }
+.scan-row view { border-radius: 20rpx; background: #fff4dc; color: #824700; line-height: 76rpx; font-size: 27rpx; }
+.scan-row view + view { background: #f5f4f2; color: #544e47; }
 
 .add-actions {
   display: flex;
@@ -2266,8 +1544,7 @@ page {
 }
 
 .add-cancel,
-.add-confirm,
-.detail-cart-btn {
+.add-confirm {
   height: 88rpx;
   border-radius: 22rpx;
   display: flex;
@@ -2415,13 +1692,28 @@ page {
   color: #1D1D1F;
 }
 
+.detail-shopping-btn {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  margin: 24rpx 0 0;
+  border-radius: 20rpx;
+  background: #8A9D12;
+  color: #fffdf7;
+  font-size: 28rpx;
+  font-weight: 700;
+}
+
+.detail-shopping-btn[disabled] {
+  opacity: .65;
+}
+
 .detail-actions {
   display: flex;
   gap: 16rpx;
   margin-top: 8rpx;
 }
 
-.detail-cart-btn,
 .detail-edit-btn,
 .detail-delete-btn {
   height: 84rpx;
@@ -2433,11 +1725,7 @@ page {
   font-weight: 900;
 }
 
-.detail-cart-btn {
-  flex: 2;
-  background: #FF9F0A;
-  color: #fff;
-}
+
 
 .detail-edit-btn {
   flex: 1;

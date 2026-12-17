@@ -8,38 +8,42 @@
       }
     },
     {
-      "path": "pages/register/register",
-      "style": {
-        "navigationStyle": "custom",
-        "navigationBarTitleText": "注册"
-      }
-    },
-    {
       "path": "pages/home/home",
       "style": {
         "navigationStyle": "custom",
-        "navigationBarTitleText": "首页"
+        "navigationBarTitleText": "首页",
+        "enablePullDownRefresh": true
       }
     },
     {
-      "path": "pages/order/order",
+      "path": "pages/shopping/shopping",
       "style": {
         "navigationStyle": "custom",
-        "navigationBarTitleText": "点单"
+        "navigationBarTitleText": "清单",
+        "enablePullDownRefresh": true
       }
     },
     {
-      "path": "pages/orders/orders",
+      "path": "pages/library/library",
       "style": {
         "navigationStyle": "custom",
-        "navigationBarTitleText": "订单"
+        "navigationBarTitleText": "我的物品库"
+      }
+    },
+    {
+      "path": "pages/teams/teams",
+      "style": {
+        "navigationStyle": "custom",
+        "navigationBarTitleText": "团队",
+        "enablePullDownRefresh": true
       }
     },
     {
       "path": "pages/stats/stats",
       "style": {
         "navigationStyle": "custom",
-        "navigationBarTitleText": "点单记录"
+        "navigationBarTitleText": "记录",
+        "enablePullDownRefresh": true
       }
     },
     {

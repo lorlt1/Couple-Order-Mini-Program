@@ -4,53 +4,46 @@
       v-for="item in visibleTabs"
       :key="item.key"
       class="nav-item"
-      :class="{ active: active === item.key }"
+      :class="{ active: (parent || active) === item.key }"
       @click="go(item)"
     >
+      <image class="symbol" :src="item.icon" mode="aspectFit"/>
       <text class="nav-text">{{ item.label }}</text>
     </view>
   </view>
 </template>
 
 <script setup>
-import { computed } from 'vue'
-import { isAdmin } from '../utils/auth'
-
 const props = defineProps({
+  parent: String,
   active: {
     type: String,
     default: 'home'
   }
 })
 
-const tabs = computed(() => {
-  const role = isAdmin() ? 'admin' : 'user'
-  return [
-    { key: 'home', label: '首页', url: '/pages/home/home', roles: ['user'] },
-    { key: 'order', label: '商品', url: '/pages/order/order', roles: ['admin'] },
-    { key: 'orders', label: '订单', url: '/pages/orders/orders', roles: ['user', 'admin'] },
-    { key: 'stats', label: '记录', url: '/pages/stats/stats', roles: ['user', 'admin'] },
-    { key: 'mine', label: '我的', url: '/pages/mine/mine', roles: ['user', 'admin'] }
-  ]
-})
+const visibleTabs = [
+  { key: 'home', label: '首页', url: '/pages/home/home' },
+  { key: 'personal', label: '个人', url: '/pages/shopping/shopping?scope=private' },
+  { key: 'teams', label: '团队', url: '/pages/teams/teams' },
+  { key: 'mine', label: '我的', url: '/pages/mine/mine' }
+].map(tab => ({...tab, icon:'/static/dock/'+tab.key+'.svg'}))
 
-const visibleTabs = computed(() => {
-  const role = isAdmin() ? 'admin' : 'user'
-  return tabs.value.filter(item => item.roles.includes(role))
-})
-
+let lastTap = 0
 function go(item) {
-  if (item.key === props.active) return
-  uni.showLoading({ title: '加载中', mask: true })
+  const now = Date.now()
+  if (item.key === props.active || now - lastTap < 350) return
+  lastTap = now
   uni.redirectTo({
     url: item.url,
-    complete: () => {
-      setTimeout(() => {
-        uni.hideLoading()
-      }, 160)
-    },
     fail: () => {
-      uni.reLaunch({ url: item.url })
+      uni.reLaunch({
+        url: item.url,
+        fail: () => {
+          lastTap = 0
+          uni.showToast({ title: '页面打开失败，请重试', icon: 'none' })
+        }
+      })
     }
   })
 }
@@ -63,12 +56,12 @@ function go(item) {
   right: 24rpx;
   bottom: calc(18rpx + env(safe-area-inset-bottom));
   z-index: 900;
-  height: 106rpx;
+  height: 118rpx;
   padding: 10rpx;
   border-radius: 36rpx;
   background:
     linear-gradient(135deg, rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.36)),
-    rgba(255, 255, 255, 0.50);
+    #fffdf8;
   border: 1px solid rgba(255, 255, 255, 0.72);
   box-shadow:
     0 22rpx 48rpx rgba(60, 60, 67, 0.18),
@@ -77,8 +70,6 @@ function go(item) {
   display: flex;
   box-sizing: border-box;
   overflow: hidden;
-  backdrop-filter: blur(34rpx) saturate(1.6);
-  -webkit-backdrop-filter: blur(34rpx) saturate(1.6);
 }
 
 .bottom-nav::before {
@@ -110,7 +101,9 @@ function go(item) {
   z-index: 1;
   flex: 1;
   min-width: 0;
-  height: 86rpx;
+  height: 98rpx;
+  flex-direction: column;
+  gap: 5rpx;
   border-radius: 28rpx;
   display: flex;
   align-items: center;
@@ -142,8 +135,10 @@ function go(item) {
   background: rgba(255, 255, 255, 0.82);
 }
 
+.symbol { width: 39rpx; height: 39rpx; opacity: .64; filter: grayscale(1); }
+.active .symbol { opacity: 1; filter: none; }
 .nav-text {
-  font-size: 25rpx;
+  font-size: 22rpx;
   line-height: 1;
   letter-spacing: 0;
 }

@@ -1,0 +1,46 @@
+.page{min-height:100vh;box-sizing:border-box;padding:124rpx 32rpx calc(180rpx + env(safe-area-inset-bottom));background:radial-gradient(circle at 82% 0%,#fff0b988,transparent 36%),linear-gradient(155deg,#fbf9f3,#f3f3ed);color:#242421}
+.brand,.link,.time{color:#975909;font-weight:650;font-size:24rpx}
+.title{margin:17rpx 0 10rpx;font-size:54rpx;line-height:1.36;font-weight:850;letter-spacing:-1rpx}
+.sub,.small,.help,.empty,.tip{font-size:24rpx;color:#797971;line-height:1.6}
+.sub{margin-bottom:34rpx;font-size:26rpx}
+.card{background:#ffffffef;border-radius:32rpx;padding:30rpx;margin-bottom:24rpx;box-shadow:0 12rpx 35rpx #3229140d;border:1rpx solid #34230c0a}
+.row,.profile,.task,.composer{display:flex;align-items:center;gap:18rpx}
+.between{justify-content:space-between}
+.grow{flex:1;min-width:0}
+.heading{font-size:32rpx;font-weight:800}
+.name,.item-title{font-size:29rpx;line-height:1.45;font-weight:700;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.small{margin-top:5rpx;font-size:22rpx;overflow-wrap:anywhere}
+.avatar{width:89rpx;height:89rpx;line-height:89rpx;border-radius:50%;text-align:center;background:linear-gradient(135deg,#fff3cf,#ebefbf);font-size:34rpx;color:#965900;font-weight:800;border:3rpx solid #e9dfac}
+.level{font-size:20rpx;padding:3rpx 15rpx;color:white;background:#8d9e21;border-radius:14rpx}
+.track{height:9rpx;border-radius:9rpx;background:#f1f1ec;margin:12rpx 0 9rpx;overflow:hidden}
+.track view{height:100%;background:linear-gradient(90deg,#ffb545,#ccdd6d);border-radius:9rpx;transition:width .25s}
+button{margin:0;padding:0;background:none;line-height:1.5;font-size:25rpx;font-weight:650;color:#686862;border-radius:20rpx}
+button::after{border:none}
+.primary,.go,.plus{background:#839512;color:white;padding:19rpx 23rpx}
+.pack{box-shadow:0 10rpx 22rpx #83951224}
+.tabs{display:flex;gap:8rpx;background:#f4f4f0;padding:7rpx;margin:26rpx 0 18rpx;border-radius:21rpx}
+.tab{flex:1;padding:12rpx 0;font-size:24rpx;border-radius:16rpx}
+.tab.active{background:white;color:#6c7b0a;box-shadow:0 3rpx 11rpx #43371714}
+.composer,.field{background:#fff5dc;border-radius:20rpx;padding:12rpx 14rpx 12rpx 22rpx;min-height:65rpx;font-size:27rpx}
+.plus{padding:0;line-height:62rpx;width:62rpx;font-size:39rpx;border-radius:18rpx}
+.mini{width:50rpx;height:50rpx}
+.help{font-size:21rpx;margin:13rpx 0;color:#84847b}
+.task,.event{padding:24rpx 0;border-bottom:1rpx solid #eeeee8}
+.task:last-child,.event:last-child{border:0;padding-bottom:8rpx}
+.sticker{width:72rpx;height:72rpx;flex:none}
+.check{width:46rpx;height:46rpx;border-radius:50%;border:3rpx solid #acb869}
+.more,.close{line-height:64rpx;width:54rpx;text-align:center;color:#878781}
+.close{font-size:42rpx;font-weight:400}
+.shared{color:#7b841b}
+.empty{text-align:center;padding:40rpx 0}
+.saved,.warning{background:#fff6de;color:#875309;border-radius:17rpx;padding:10rpx 16rpx;font-size:24rpx;margin-top:15rpx}
+.warning{margin-bottom:20rpx}
+.mask{position:fixed;inset:0;background:#211f174f;z-index:1200;display:flex;align-items:flex-end}
+.sheet{width:100%;box-sizing:border-box;background:white;padding:32rpx 36rpx calc(42rpx + env(safe-area-inset-bottom));border-radius:42rpx 42rpx 0 0}
+.field,.tip{margin:22rpx 0;line-height:65rpx}
+.field{background:#f6f6f2}
+.sheet .primary{margin-top:20rpx}
+.pack-list{max-height:56vh}
+.go{padding:12rpx 22rpx}
+.area{box-sizing:border-box;width:100%;height:186rpx;line-height:1.6;padding:24rpx}
+.remove{color:#b44335;padding:25rpx}
